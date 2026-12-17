@@ -204,7 +204,7 @@ function render() {
 function renderOk(titulo, res, v, volver) {
   document.getElementById('app').innerHTML = '<section class="panel"><div class="alert ok"><h2 style="margin:0 0 6px">' + titulo + '</h2>' +
     '<p>Vigencia del ' + esc(fVig(v.desde, v.hasta)) + ', versión ' + esc(res.version) + ', registrada como <b>tarifa ' + esc(String(res.tipo || 'Inicial').toLowerCase()) + '</b> (código ' + esc(res.id) + '). Gracias.</p></div>' +
-    '<p class="small muted" style="margin-top:12px">El equipo de BIDCOM la revisa. Si te pide una mejora, te llega un mail y la vas a ver arriba al entrar con este mismo link.</p>' +
+    '<p class="small muted" style="margin-top:12px">Te enviamos un mail de confirmación con el detalle de lo que cotizaste. El equipo de BIDCOM la revisa. Si te pide una mejora, te llega un mail y la vas a ver arriba al entrar con este mismo link.</p>' +
     '<div style="margin-top:12px"><button class="btn" id="volver">Volver al formulario</button></div></section>';
   document.getElementById('volver').onclick = volver;
 }

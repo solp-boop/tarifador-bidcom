@@ -440,7 +440,7 @@ var Tarifador = (function () {
       e.estados.push(x[K.estado]);
       var det = leerDetalle(x[K.detalle]), clave = m === MODO.MAR ? det.ruta : x[K.origen];
       if (clave && !e.rutas[clave]) { e.rutas[clave] = m === MODO.MAR ? det.r : { r: det.r, g: det.g }; e.orden.push(clave); }
-      if (x[K.vigente] === 'SI' && x[K.estado] === ESTADOS.PEDIDA) {
+      if (x[K.vigente] === 'SI' && x[K.estado] === ESTADOS.PEDIDA && !(x[K.hasta] instanceof Date && aDia(x[K.hasta]) < aDia(new Date()))) {
         pedidos.push({ modo: m === MODO.MAR ? 'mar' : 'air', desde: fecha(x[K.desde]), hasta: fecha(x[K.hasta]), origen: x[K.origen], destino: x[K.destino], carrier: x[K.carrier], ctnr: x[K.ctnr],
           actual: num(x[K.flete]), objetivo: cfg.mostrarTarget && num(x[K.targetPedir]) > 0 ? num(x[K.targetPedir]) : '', mensaje: String(x[K.mensaje] || '') });
       }
@@ -510,12 +510,19 @@ var Tarifador = (function () {
 
       // Las filas del envío anterior dejan de ser la última versión (quedan guardadas)
       var ahora = new Date(), id = (modo === MODO.MAR ? 'M' : 'A') + Utilities.getUuid().replace(/-/g, '').slice(0, 7).toUpperCase();
-      previas.forEach(function (i) {
-        var r = datos[i], est = r[K.estado] === ESTADOS.PEDIDA ? ESTADOS.RESPONDIDA : ESTADOS.REEMPLAZADA;
-        sh.getRange(i + 2, K.vigente + 1).setValue('NO'); sh.getRange(i + 2, K.estado + 1).setValue(est);
-        r[K.vigente] = 'NO'; r[K.estado] = est;
-        r[K.historial] = agregarHistorial(sh, i + 2, r[K.historial], (est === ESTADOS.RESPONDIDA ? 'Respondida' : 'Reemplazada') + ' por v' + version + ' (' + id + ')');
-      });
+      if (previas.length) {
+        var marcaH = fechaHora(new Date());
+        previas.forEach(function (i) {
+          var r = datos[i], est = r[K.estado] === ESTADOS.PEDIDA ? ESTADOS.RESPONDIDA : ESTADOS.REEMPLAZADA;
+          r[K.vigente] = 'NO'; r[K.estado] = est;
+          r[K.historial] = (r[K.historial] ? String(r[K.historial]) + '\n' : '') + marcaH + ' · ' + (est === ESTADOS.RESPONDIDA ? 'Respondida' : 'Reemplazada') + ' por v' + version + ' (' + id + ')';
+        });
+        // Se escribe el tramo de filas afectado de una vez por columna (antes era celda por celda y tardaba minutos con envíos grandes)
+        var iMin = Math.min.apply(null, previas), iMax = Math.max.apply(null, previas);
+        [K.vigente, K.estado, K.historial].forEach(function (col) {
+          sh.getRange(iMin + 2, col + 1, iMax - iMin + 1, 1).setValues(datos.slice(iMin, iMax + 1).map(function (r) { return [r[col]]; }));
+        });
+      }
 
       var desde = aFecha(envio.desde), hasta = aFecha(envio.hasta), stamp = fechaHora(ahora);
       var deArchivo = envio.archivo ? ' · cargada desde Excel "' + String(envio.archivo).replace(/[\r\n"]/g, ' ').slice(0, 80) + '"' : '';
@@ -537,16 +544,121 @@ var Tarifador = (function () {
         lineas.length + ' tarifa(s). ID ' + id + deArchivo);
       SpreadsheetApp.flush();
 
-      try { datos = recalcular(cfg, sh, datos); } catch (e1) { registrar('Sistema', 'Error al recalcular la comparación', String(e1 && e1.message || e1)); }
-      // Pegado en la base madre: si falla, el envío igual queda guardado y el error va al registro
-      try { if (cfg.auto) { pegarEnvioEnBase(cfg, modo, agente, lineas, desde, hasta, version, ahora); SpreadsheetApp.flush(); } }
-      catch (e2) { registrar('Sistema', 'Error al pegar en la base madre', String(e2 && e2.message || e2)); }
-      try { if (cfg.auto && modo === MODO.MAR) { pegarGastosOrigen(cfg, agente, lineas, id, ahora); SpreadsheetApp.flush(); } }
-      catch (e4) { registrar('Sistema', 'Error al pegar los gastos en origen', String(e4 && e4.message || e4)); }
-      try { avisarAlTeam(cfg, agente, modo, datos.slice(primera - 2), version, MOTIVOS[motivo], sh); }
-      catch (e3) { registrar('Sistema', 'Error al avisar al team', String(e3 && e3.message || e3)); }
+      // El envío ya quedó guardado. Lo pesado (comparación, base madre, gastos y aviso al team) corre aparte, en segundo plano,
+      // así el agente recibe la confirmación enseguida aunque mande cientos de tarifas.
+      encolar({ id: id, modo: modo, agente: agente.nombre, version: version, motivo: MOTIVOS[motivo], recibido: ahora.getTime() });
+      try { mailConfirmacion(cfg, agente, modo, lineas, desde, hasta, version, id, motivo); }
+      catch (e5) { registrar('Sistema', 'Error al mandar la confirmación al agente', agente.nombre + ' · ' + id + ': ' + String(e5 && e5.message || e5)); }
       return { ok: true, version: version, id: id, tipo: tipoEnvio, datos: datosParaAgente(agente) };
     } finally { lock.releaseLock(); }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Cola de procesamiento en segundo plano                               */
+  /* ------------------------------------------------------------------ */
+  var PROP_COLA = 'TARIFADOR_COLA', PROP_COLA_PROC = 'TARIFADOR_COLA_PROCESANDO';
+  function leerCola() { try { return JSON.parse(PropertiesService.getScriptProperties().getProperty(PROP_COLA) || '[]'); } catch (e) { return []; } }
+  function guardarCola(c) { PropertiesService.getScriptProperties().setProperty(PROP_COLA, JSON.stringify(c)); }
+  // Se llama con el candado tomado
+  function encolar(job) {
+    var c = leerCola().filter(function (j) { return j.id !== job.id; }); c.push(job); guardarCola(c);
+    programarCola(5);
+  }
+  function programarCola(seg) {
+    var hay = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'tarifadorProcesarCola'; });
+    if (!hay) ScriptApp.newTrigger('tarifadorProcesarCola').timeBased().after(Math.max(1, seg || 5) * 1000).create();
+  }
+  function quitarDeCola(id) {
+    var lock = LockService.getScriptLock(); lock.waitLock(60000);
+    try { guardarCola(leerCola().filter(function (j) { return j.id !== id; })); } finally { lock.releaseLock(); }
+  }
+  function procesarCola() {
+    ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'tarifadorProcesarCola') ScriptApp.deleteTrigger(t); });
+    var props = PropertiesService.getScriptProperties(), lock = LockService.getScriptLock();
+    lock.waitLock(60000);
+    try {
+      var en = Number(props.getProperty(PROP_COLA_PROC) || 0);
+      if (en && Date.now() - en < 40 * 60000) return 'Ya hay un procesamiento en curso.';
+      props.setProperty(PROP_COLA_PROC, String(Date.now()));
+    } finally { lock.releaseLock(); }
+    var inicio = Date.now(), hechos = [];
+    try {
+      var cola;
+      while ((cola = leerCola()).length && Date.now() - inicio < 20 * 60000) {
+        var job = cola[0];
+        try { procesarEnvio(job); hechos.push(job.id); }
+        catch (e) { registrar('Sistema', 'Error al procesar un envío', job.id + ' (' + job.agente + '): ' + String(e && e.message || e)); }
+        quitarDeCola(job.id);
+      }
+    } finally {
+      props.deleteProperty(PROP_COLA_PROC);
+      if (leerCola().length) programarCola(5);
+    }
+    return 'Procesados: ' + (hechos.join(', ') || 'ninguno');
+  }
+  // Rearma el envío desde TARIFADOR Cotizaciones (columna Detalle) y hace lo que antes se hacía durante el envío
+  function procesarEnvio(job) {
+    var t0 = Date.now(), tiempos = [], marca = function (n) { tiempos.push(n + ' ' + Math.round((Date.now() - t0) / 1000) + 's'); };
+    var cfg = leerAjustes(), sh = hojaCotiz(), datos = valoresCotiz(sh), agente = agentesPorNombre()[job.agente];
+    if (!agente) throw new Error('El agente ' + job.agente + ' no está en ' + HOJA.AJUSTES + '.');
+    try { datos = recalcular(cfg, sh, datos); } catch (e1) { registrar('Sistema', 'Error al recalcular la comparación', String(e1 && e1.message || e1)); }
+    marca('comparación');
+    var filas = datos.filter(function (x) { return x[K.id] === job.id; });
+    if (!filas.length) throw new Error('No encontré las filas del envío en ' + HOJA.COTIZ + '.');
+    var x0 = filas[0], modo = x0[K.modo], desde = aFecha(x0[K.desde]), hasta = aFecha(x0[K.hasta]), ahora = job.recibido ? new Date(job.recibido) : new Date();
+    var lineas = filas.map(function (x) {
+      var det = leerDetalle(x[K.detalle]), r = det.r || {}, motivoL = String(x[K.motivo] || '');
+      var l = { pegar: !!job.reemplazar || motivoL !== MOTIVOS.sinCambios, correccion: !!job.reemplazar || motivoL === MOTIVOS.correccion, tipo: x[K.tipo], motivo: motivoL, r: r, g: det.g || [],
+        origen: x[K.origen], destino: x[K.destino], carrier: x[K.carrier], ctnr: x[K.ctnr], flete: num(x[K.flete]) };
+      if (modo === MODO.MAR) { l.ruta = det.ruta; l.dias = num(((r.contenedores || {})[x[K.ctnr]] || {}).dias); }
+      return l;
+    }).filter(function (l) { return modo === MODO.MAR ? l.r && l.r.pol : l.r && l.r.origen; });
+    try { if (cfg.auto) { pegarEnvioEnBase(cfg, modo, agente, lineas, desde, hasta, job.version, ahora); SpreadsheetApp.flush(); } }
+    catch (e2) { registrar('Sistema', 'Error al pegar en la base madre', job.id + ': ' + String(e2 && e2.message || e2)); }
+    marca('base madre');
+    try { if (cfg.auto && modo === MODO.MAR) { pegarGastosOrigen(cfg, agente, lineas, job.id, ahora); SpreadsheetApp.flush(); } }
+    catch (e4) { registrar('Sistema', 'Error al pegar los gastos en origen', job.id + ': ' + String(e4 && e4.message || e4)); }
+    marca('gastos');
+    if (!job.sinAviso) {
+      try { avisarAlTeam(cfg, agente, modo, filas, job.version, job.motivo || MOTIVOS.primero, sh); }
+      catch (e3) { registrar('Sistema', 'Error al avisar al team', String(e3 && e3.message || e3)); }
+    }
+    marca('aviso');
+    registrar('Sistema', 'Procesó el envío ' + job.id, agente.nombre + ' · ' + filas.length + ' tarifa(s) · ' + tiempos.join(', '));
+  }
+  // Para un envío que quedó a medias: lo vuelve a procesar en segundo plano (base madre, gastos y comparación; sin repetir el aviso al team)
+  function reprocesarEnvio(id, conAviso) {
+    var filas = valoresCotiz(hojaCotiz()).filter(function (x) { return String(x[K.id]).toUpperCase() === String(id).toUpperCase(); });
+    if (!filas.length) return 'No encontré el envío ' + id + '.';
+    var x0 = filas[0], lock = LockService.getScriptLock(); lock.waitLock(60000);
+    try { encolar({ id: x0[K.id], modo: x0[K.modo], agente: x0[K.ffww], version: x0[K.version], motivo: MOTIVOS.correccion, recibido: x0[K.recibido] instanceof Date ? x0[K.recibido].getTime() : Date.now(), sinAviso: !conAviso, reemplazar: true }); }
+    finally { lock.releaseLock(); }
+    return 'Envío ' + x0[K.id] + ' (' + x0[K.ffww] + ', ' + filas.length + ' tarifas) en cola: se procesa en segundo plano en unos minutos.';
+  }
+
+  // Confirmación al agente apenas se guarda su envío: qué recibimos y qué pasa después
+  function mailConfirmacion(cfg, agente, modo, lineas, desde, hasta, version, id, motivo) {
+    if (!agente.email) return;
+    var mar = modo === MODO.MAR, n = function (v) { var x = num(v); return x === '' || isNaN(x) ? '—' : x.toLocaleString('es-AR', { maximumFractionDigits: 2 }); };
+    var enc, filas;
+    if (mar) {
+      enc = ['POL', 'POD', 'Naviera', 'Contenedor', 'Flete USD', 'Días libres', 'Servicio'];
+      filas = lineas.map(function (l) { return [l.origen, l.destino, l.carrier, l.ctnr, n(l.flete), n(l.dias), l.r && l.r.directo ? 'Directo' : 'Trasbordo' + (l.r && l.r.transbordo ? ' (' + l.r.transbordo + ')' : '')]; });
+    } else {
+      enc = ['Origen', 'Destino', 'Aerolínea', 'Mínimo', '+45', '+100', '+300', '+500', '+1000', 'Fuel/kg'];
+      filas = lineas.map(function (l) { var r = l.r || {}, t = r.tarifas || {}; return [l.origen, l.destino, l.carrier, n(r.minimo), n(t[45]), n(t[100]), n(t[300]), n(t[500]), n(t[1000]), n(r.fuel)]; });
+    }
+    var que = motivo === 'negociada' ? 'tu tarifa mejorada' : motivo === 'correccion' ? 'tu corrección' : 'tus tarifas';
+    var cuerpo = '<p>Hola ' + esc(agente.nombre) + ':</p>' +
+      '<p><b>Recibimos ' + que + ' correctamente.</b> La carga fue satisfactoria y ya está en manos del team de BIDCOM.</p>' +
+      '<p>' + esc(modo) + ' · vigencia ' + esc(fechaCorta(desde)) + ' al ' + esc(fechaCorta(hasta)) + ' · versión ' + version + ' · ' + lineas.length + ' tarifa(s) · ID ' + esc(id) + '</p>' +
+      '<p style="margin:14px 0 0"><b>Lo que cotizaste</b></p>' + htmlTabla(enc, filas) +
+      '<p style="font-size:12px;color:#5b6876">' + (mar ? 'Flete por contenedor, sin Recarga IMO, Locales ARG ni gastos en origen.' : 'Tarifas en USD/kg por rango de peso.') + '</p>' +
+      '<p><b>Qué sigue:</b> el team revisa las tarifas y te manda la devolución por mail (aprobadas, pedido de mejora o no seleccionadas). Si necesitás corregir algo, entrá con tu link y enviá una nueva versión.</p>' +
+      htmlBoton(linkDe(agente), 'Abrir mi cotizador') +
+      '<p>¡Gracias!<br>Equipo de Logística Internacional – BIDCOM</p>';
+    mandarMail({ to: agente.email, replyTo: cfg.teamMails[0] || '', subject: 'BIDCOM · Recibimos ' + que + ' (' + modo + ' ' + fechaCorta(desde) + '–' + fechaCorta(hasta) + ')', html: htmlEnvolver(cuerpo) });
+    registrar('Sistema', 'Confirmó la carga al agente', agente.nombre + ' · ' + id + ' · ' + lineas.length + ' tarifa(s)');
   }
 
   function claveLinea(origen, destino, carrier, ctnr) { return [origen, destino, carrier, ctnr].map(claveTexto).join('|'); }
@@ -1083,6 +1195,7 @@ var Tarifador = (function () {
     SpreadsheetApp.getUi().alert(n ? 'Se mandaron ' + n + ' mail(s): pedidos por vencimiento, recordatorios o resúmenes de cierre.' : 'No hay pedidos, recordatorios ni cierres pendientes.');
   }
   function avisarVencimientos() {
+    try { if (leerCola().length) procesarCola(); } catch (eQ) { registrar('Sistema', 'Error al procesar la cola (revisión diaria)', String(eQ && eQ.message || eQ)); }
     try { recalcular(); } catch (eR) { registrar('Sistema', 'Error al recalcular (revisión diaria)', String(eR && eR.message || eR)); }
     var cfg = leerAjustes(), sh = hojaCotiz(), datos = valoresCotiz(sh), hoy = aDia(new Date()), grupos = {}, ag = agentesPorNombre(), enviados = 0;
     datos.forEach(function (x, i) {
@@ -1612,15 +1725,23 @@ var Tarifador = (function () {
         if (esNueva) { fila = ultima + 1; ultima = fila; asegurarFila(hoja, fila); if (fila - 1 > enc.fila) hoja.getRange(fila - 1, 1, 1, ancho).copyTo(hoja.getRange(fila, 1, 1, ancho), SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false); }
         var idx = fila - inicio, arriba = idx > 0 ? (formulas[idx - 1] || []) : [], propias = (formulas[idx] || []).slice();
         datos[idx] = datos[idx] || []; formulas[idx] = formulas[idx] || [];
-        var ocupadas = {};
+        var ocupadas = {}, escribir = {};
         Object.keys(M).forEach(function (campo) {
           var c = M[campo]; ocupadas[c - 1] = true;
           if (propias[c - 1]) return;
           if (esNueva && arriba[c - 1]) { hoja.getRange(fila - 1, c).copyTo(hoja.getRange(fila, c), SpreadsheetApp.CopyPasteType.PASTE_FORMULA, false); formulas[idx][c - 1] = arriba[c - 1]; return; }
           var v = f['_vacio_' + campo] ? '' : f['_lista_' + campo] !== undefined ? f['_lista_' + campo] : valorMar(campo, f);
-          hoja.getRange(fila, c).setValue(v === undefined || (typeof v === 'number' && isNaN(v)) ? '' : v);
+          escribir[c] = v === undefined || (typeof v === 'number' && isNaN(v)) ? '' : v;
           datos[idx][c - 1] = v;
         });
+        // Columnas seguidas van en una sola escritura
+        var cols = Object.keys(escribir).map(Number).sort(function (a, b) { return a - b; });
+        for (var q = 0; q < cols.length;) {
+          var desdeC = cols[q], tramo = [escribir[desdeC]];
+          while (q + 1 < cols.length && cols[q + 1] === cols[q] + 1) { q++; tramo.push(escribir[cols[q]]); }
+          hoja.getRange(fila, desdeC, 1, tramo.length).setValues([tramo]);
+          q++;
+        }
         if (esNueva) { copiarFormulasDeArriba(hoja, fila, arriba, ocupadas, formulas[idx]); total.nuevas++; } else total.actualizadas++;
         pegadas++;
        } catch (eF) { saltadas.push((f0.pol || '') + ' ' + (f0.linea || '') + ' ' + (f0.ctnr || '') + ': ' + String(eF && eF.message || eF).slice(0, 160)); }
@@ -1769,6 +1890,8 @@ var Tarifador = (function () {
   }
 
   return {
+    procesarCola: procesarCola,
+    reprocesarEnvio: reprocesarEnvio,
     abrirPanel: abrirPanel,
     pegarGastosOrigen: pegarGastosOrigen,
     avisarVencimientoGastos: avisarVencimientoGastos,
@@ -1891,6 +2014,10 @@ function doGet(e) { return Tarifador.doGet(e); }
 function tarifadorEnviarMaritimo(clave, envio) { return Tarifador.enviarMaritimo(clave, envio); }
 function tarifadorEnviarAereo(clave, envio) { return Tarifador.enviarTarifario(clave, envio); }
 function tarifadorAvisarVencimientos() { return Tarifador.avisarVencimientos(); }
+// Lo dispara el propio Tarifador después de cada envío (segundo plano)
+function tarifadorProcesarCola() { return Tarifador.procesarCola(); }
+// Ejecutar a mano desde el editor si un envío quedó a medias: cambiá el ID y ejecutá
+function tarifadorReprocesarDelfin() { return Tarifador.reprocesarEnvio('MBD44481', false); }
 function tarifador_prepararHojas() { Tarifador.prepararHojas(); }
 function tarifador_generarLinks() { Tarifador.generarLinks(); }
 function tarifador_verificarBaseMadre() { Tarifador.verificarBaseMadre(); }
