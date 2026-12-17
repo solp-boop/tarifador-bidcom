@@ -787,39 +787,46 @@ var Tarifador = (function () {
     datos.forEach(function (x, i) { if (x[K.vigente] === 'SI' && x[K.id] && num(x[K.flete]) > 0) vig.push(i); });
     var bloque = datos.map(function (x) { return [x[K.menor], x[K.vsMenor], x[K.mediana], x[K.target], x[K.motivoTarget], x[K.semaforo]]; });
     var ahorros = datos.map(function (x) { return [x[K.ahorro], x[K.ahorroPct]]; });
+    // Claves y fechas calculadas una sola vez por fila, y las vigentes agrupadas por modo + ruta (+ contenedor)
+    var D0 = {}, H0 = {}, grupoDe = {}, grupos = {};
     vig.forEach(function (i) {
-      var x = datos[i], tot = num(x[K.flete]), d0 = aDia(x[K.desde]), h0 = aDia(x[K.hasta]), mar = x[K.modo] === MODO.MAR;
-      var ronda = vig.filter(function (j) {
-        var y = datos[j];
-        return y[K.modo] === x[K.modo] && claveTexto(y[K.origen]) === claveTexto(x[K.origen]) && claveTexto(y[K.destino]) === claveTexto(x[K.destino]) &&
-          (!mar || claveTexto(y[K.ctnr]) === claveTexto(x[K.ctnr])) && aDia(y[K.desde]) <= h0 && aDia(y[K.hasta]) >= d0;
-      }).map(function (j) { var y = datos[j]; return { valor: num(y[K.flete]), agente: String(y[K.ffww]), linea: String(y[K.carrier] || ''), polTxt: String(y[K.origen]), podTxt: String(y[K.destino]),
-        desde: aDia(y[K.desde]), hasta: aDia(y[K.hasta]), fuente: 'cotizador', propia: j === i }; });
+      var x = datos[i], mar = x[K.modo] === MODO.MAR;
+      D0[i] = aDia(x[K.desde]); H0[i] = aDia(x[K.hasta]);
+      var g = [x[K.modo], claveTexto(x[K.origen]), claveTexto(x[K.destino]), mar ? claveTexto(x[K.ctnr]) : ''].join('|');
+      grupoDe[i] = g; (grupos[g] = grupos[g] || []).push(i);
+    });
+    var baseIdx = null, histIdx = null;
+    vig.forEach(function (i) {
+      var x = datos[i], tot = num(x[K.flete]), d0 = D0[i], h0 = H0[i], mar = x[K.modo] === MODO.MAR;
+      var ronda = grupos[grupoDe[i]].filter(function (j) { return D0[j] <= h0 && H0[j] >= d0; })
+        .map(function (j) { var y = datos[j]; return { valor: num(y[K.flete]), agente: String(y[K.ffww]), linea: String(y[K.carrier] || ''), polTxt: String(y[K.origen]), podTxt: String(y[K.destino]),
+          desde: D0[j], hasta: H0[j], fuente: 'cotizador', propia: j === i }; });
       if (mar) {                                                        // suma lo cargado en la base madre (también a mano) para esa ruta, contenedor y vigencia
-        if (base === null) base = baseRondaMar(cfg);
+        if (baseIdx === null) { baseIdx = {}; baseRondaMar(cfg).forEach(function (b) { var k = b.pol + '|' + b.ctnr; (baseIdx[k] = baseIdx[k] || []).push(b); }); }
         var pol = claveTexto(x[K.origen]), pod = claveTexto(x[K.destino]);
-        base.forEach(function (b) { if (b.pol === pol && (!b.pod || b.pod === pod) && b.ctnr === x[K.ctnr] && b.desde <= h0 && b.hasta >= d0) ronda.push(b); });
+        (baseIdx[pol + '|' + x[K.ctnr]] || []).forEach(function (b) { if ((!b.pod || b.pod === pod) && b.desde <= h0 && b.hasta >= d0) ronda.push(b); });
       }
       var L = Math.min.apply(null, ronda.map(function (o) { return o.valor; })), esMenor = tot <= L + 1e-9;
       // A quien cotizó la menor: mejora chica (Ajustes, 5%). Al resto: igualar la menor. Nunca por encima de la menor recibida.
       var target = redondear(Math.min(esMenor ? tot * (1 - redM) : L, L), mar);
       var med = '';
-      if (mar) { if (hist === null) hist = historicoMar(cfg); med = medianaMar(hist, x); }
-      else med = medianaAir(datos, vig, x);
+      if (mar) {
+        if (histIdx === null) { histIdx = {}; historicoMar(cfg).forEach(function (h) { var k = h.pol + '|' + h.ctnr; (histIdx[k] = histIdx[k] || []).push(h); }); }
+        med = medianaMar(histIdx[claveTexto(x[K.origen]) + '|' + x[K.ctnr]] || [], x);
+      }
+      else med = medianaAir(datos, grupos[grupoDe[i]], x, D0, H0);
       var sem = med ? semaforo(tot, med * (1 - red)) : 'Sin histórico';
       var otros = ronda.filter(function (o) { return !o.propia && claveTexto(o.agente) !== claveTexto(x[K.ffww]); });
       var motivo = motivoTarget(x, mar, esMenor, otros, L, redM);
       bloque[i] = [esMenor ? (otros.length ? 'SI' : 'SI (única)') : '', esMenor ? 0 : Math.round((tot / L - 1) * 10000) / 10000, med === '' ? '' : redondear(med, mar), target, motivo, sem];
     });
     // Ahorro de cada tarifa negociada contra la inicial del mismo agente, vigencia y línea
+    var claveAh = function (y) { return [y[K.ffww], y[K.modo], fecha(y[K.desde]), claveLinea(y[K.origen], y[K.destino], y[K.carrier], y[K.ctnr])].join('#'); };
+    var iniciales = {};
+    datos.forEach(function (y) { if (y[K.tipo] === TIPOS.INICIAL) iniciales[claveAh(y)] = y; });   // la última inicial de cada línea
     datos.forEach(function (x, i) {
       if (x[K.tipo] !== TIPOS.NEGOCIADA || !x[K.id]) return;
-      var ini = null, k = claveLinea(x[K.origen], x[K.destino], x[K.carrier], x[K.ctnr]);
-      for (var j = 0; j < datos.length; j++) {
-        var y = datos[j];
-        if (y[K.tipo] === TIPOS.INICIAL && y[K.ffww] === x[K.ffww] && y[K.modo] === x[K.modo] && fecha(y[K.desde]) === fecha(x[K.desde]) &&
-            claveLinea(y[K.origen], y[K.destino], y[K.carrier], y[K.ctnr]) === k) ini = y;
-      }
+      var ini = iniciales[claveAh(x)] || null;
       if (!ini || !(num(ini[K.total]) > 0)) return;
       var a = num(ini[K.total]) - num(x[K.total]);
       ahorros[i] = [redondear(a, x[K.modo] === MODO.MAR), Math.round(a / num(ini[K.total]) * 10000) / 10000];
@@ -954,12 +961,10 @@ var Tarifador = (function () {
     return mediana(hist.filter(function (h) { return h.pol === pol && (!h.pod || h.pod === pod) && h.ctnr === x[K.ctnr] && h.desde < d0 && h.desde >= min; })
       .map(function (h) { return h.valor; }));
   }
-  function medianaAir(datos, vig, x) {
+  // grupo: las vigentes de la misma ruta aérea (ya filtradas por modo, origen y destino)
+  function medianaAir(datos, grupo, x, D0, H0) {
     var d0 = aDia(x[K.desde]), min = d0 - 84 * 86400000;
-    return mediana(vig.map(function (j) { return datos[j]; }).filter(function (y) {
-      return y[K.modo] === MODO.AIR && claveTexto(y[K.origen]) === claveTexto(x[K.origen]) && claveTexto(y[K.destino]) === claveTexto(x[K.destino]) &&
-        aDia(y[K.hasta]) < d0 && aDia(y[K.desde]) >= min;
-    }).map(function (y) { return num(y[K.flete]); }));
+    return mediana(grupo.filter(function (j) { return H0[j] < d0 && D0[j] >= min; }).map(function (j) { return num(datos[j][K.flete]); }));
   }
 
 
@@ -1579,8 +1584,15 @@ var Tarifador = (function () {
     var sem = 1 + Math.round(((x - primero) / 86400000 - 3 + ((primero.getUTCDay() + 6) % 7)) / 7);
     return 'WK-' + x.getUTCFullYear() + '-W' + (sem < 10 ? '0' : '') + sem;
   }
+  // Se usa millones de veces en la comparación: se guarda el resultado de cada texto ya normalizado
+  var _CLAVES = {}, _NCLAVES = 0;
   function claveTexto(v) {
-    return String(v === null || v === undefined ? '' : v).normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/[^A-Z0-9+]/g, '');
+    var t = String(v === null || v === undefined ? '' : v), r = _CLAVES[t];
+    if (r !== undefined) return r;
+    r = t.normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/[^A-Z0-9+]/g, '');
+    if (++_NCLAVES > 200000) { _CLAVES = {}; _NCLAVES = 0; }
+    _CLAVES[t] = r;
+    return r;
   }
 
   /* ================================================================== */
