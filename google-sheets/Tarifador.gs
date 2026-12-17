@@ -626,6 +626,16 @@ var Tarifador = (function () {
     marca('aviso');
     registrar('Sistema', 'Procesó el envío ' + job.id, agente.nombre + ' · ' + filas.length + ' tarifa(s) · ' + tiempos.join(', '));
   }
+  // Diagnóstico: cronometra cada parte del recálculo (no escribe nada). Ver el resultado en el registro de ejecución.
+  function medirRecalculo() {
+    var t = Date.now(), out = [], m = function (n) { out.push(n + ': ' + ((Date.now() - t) / 1000).toFixed(1) + 's'); t = Date.now(); };
+    var cfg = leerAjustes(); m('leer Ajustes');
+    var sh = hojaCotiz(), datos = valoresCotiz(sh); m('leer ' + HOJA.COTIZ + ' (' + datos.length + ' filas)');
+    var b = baseRondaMar(cfg); m('leer base madre para la ronda (' + b.length + ' filas)');
+    var h = historicoMar(cfg); m('leer histórico (' + h.length + ' filas)');
+    var x = datos.map(function (r) { return claveTexto(r[K.origen]) + claveTexto(r[K.destino]); }); m('claves (' + x.length + ')');
+    Logger.log(out.join('\n')); return out;
+  }
   // Para un envío que quedó a medias: lo vuelve a procesar en segundo plano (base madre, gastos y comparación; sin repetir el aviso al team)
   function reprocesarEnvio(id, conAviso) {
     var filas = valoresCotiz(hojaCotiz()).filter(function (x) { return String(x[K.id]).toUpperCase() === String(id).toUpperCase(); });
@@ -1904,6 +1914,7 @@ var Tarifador = (function () {
   return {
     procesarCola: procesarCola,
     reprocesarEnvio: reprocesarEnvio,
+    medirRecalculo: medirRecalculo,
     abrirPanel: abrirPanel,
     pegarGastosOrigen: pegarGastosOrigen,
     avisarVencimientoGastos: avisarVencimientoGastos,
@@ -2029,6 +2040,7 @@ function tarifadorAvisarVencimientos() { return Tarifador.avisarVencimientos(); 
 // Lo dispara el propio Tarifador después de cada envío (segundo plano)
 function tarifadorProcesarCola() { return Tarifador.procesarCola(); }
 // Ejecutar a mano desde el editor si un envío quedó a medias: cambiá el ID y ejecutá
+function tarifadorMedirRecalculo() { return Tarifador.medirRecalculo(); }
 function tarifadorReprocesarDelfin() { return Tarifador.reprocesarEnvio('MBD44481', false); }
 function tarifador_prepararHojas() { Tarifador.prepararHojas(); }
 function tarifador_generarLinks() { Tarifador.generarLinks(); }
