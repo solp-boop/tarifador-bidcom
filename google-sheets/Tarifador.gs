@@ -808,13 +808,13 @@ var Tarifador = (function () {
     var baseIdx = null, histIdx = null;
     vig.forEach(function (i) {
       var x = datos[i], tot = num(x[K.flete]), d0 = D0[i], h0 = H0[i], mar = x[K.modo] === MODO.MAR;
-      var ronda = grupos[grupoDe[i]].filter(function (j) { return D0[j] <= h0 && H0[j] >= d0; })
+      var ronda = grupos[grupoDe[i]].filter(function (j) { return j === i || mismaRonda(d0, h0, D0[j], H0[j]); })
         .map(function (j) { var y = datos[j]; return { valor: num(y[K.flete]), agente: String(y[K.ffww]), linea: String(y[K.carrier] || ''), polTxt: String(y[K.origen]), podTxt: String(y[K.destino]),
           desde: D0[j], hasta: H0[j], fuente: 'cotizador', propia: j === i }; });
       if (mar) {                                                        // suma lo cargado en la base madre (también a mano) para esa ruta, contenedor y vigencia
         if (baseIdx === null) { baseIdx = {}; baseRondaMar(cfg).forEach(function (b) { var k = b.pol + '|' + b.ctnr; (baseIdx[k] = baseIdx[k] || []).push(b); }); }
         var pol = claveTexto(x[K.origen]), pod = claveTexto(x[K.destino]);
-        (baseIdx[pol + '|' + x[K.ctnr]] || []).forEach(function (b) { if ((!b.pod || b.pod === pod) && b.desde <= h0 && b.hasta >= d0) ronda.push(b); });
+        (baseIdx[pol + '|' + x[K.ctnr]] || []).forEach(function (b) { if ((!b.pod || b.pod === pod) && mismaRonda(d0, h0, b.desde, b.hasta)) ronda.push(b); });
       }
       var L = Math.min.apply(null, ronda.map(function (o) { return o.valor; })), esMenor = tot <= L + 1e-9;
       // A quien cotizó la menor: mejora chica (Ajustes, 5%). Al resto: igualar la menor. Nunca por encima de la menor recibida.
@@ -970,6 +970,16 @@ var Tarifador = (function () {
     var d0 = aDia(x[K.desde]), min = d0 - 180 * 86400000, pol = claveTexto(x[K.origen]), pod = claveTexto(x[K.destino]);
     return mediana(hist.filter(function (h) { return h.pol === pol && (!h.pod || h.pod === pod) && h.ctnr === x[K.ctnr] && h.desde < d0 && h.desde >= min; })
       .map(function (h) { return h.valor; }));
+  }
+  // Dos vigencias son de la misma ronda si comparten al menos la mitad de la más corta.
+  // Así una quincena que termina el 15 no se compara con la que empieza el 15 (comparten un solo día),
+  // pero una tarifa semanal sí se compara con la quincena que la contiene.
+  function mismaRonda(d0, h0, d1, h1) {
+    if (isNaN(d0) || isNaN(h0) || isNaN(d1) || isNaN(h1)) return false;
+    var DIA = 86400000, comun = (Math.min(h0, h1) - Math.max(d0, d1)) / DIA + 1;
+    if (comun <= 0) return false;
+    var corta = Math.min((h0 - d0) / DIA + 1, (h1 - d1) / DIA + 1);
+    return comun >= corta / 2;
   }
   // grupo: las vigentes de la misma ruta aérea (ya filtradas por modo, origen y destino)
   function medianaAir(datos, grupo, x, D0, H0) {
