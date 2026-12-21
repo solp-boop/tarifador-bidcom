@@ -827,7 +827,7 @@ var Tarifador = (function () {
       else med = medianaAir(datos, grupos[grupoDe[i]], x, D0, H0);
       var sem = med ? semaforo(tot, med * (1 - red)) : 'Sin histórico';
       var otros = ronda.filter(function (o) { return !o.propia && claveTexto(o.agente) !== claveTexto(x[K.ffww]); });
-      var motivo = motivoTarget(x, mar, esMenor, otros, L, redM);
+      var motivo = motivoTarget(x, mar, esMenor, otros, L, redM, ronda);
       bloque[i] = [esMenor ? (otros.length ? 'SI' : 'SI (única)') : '', esMenor ? 0 : Math.round((tot / L - 1) * 10000) / 10000, med === '' ? '' : redondear(med, mar), target, motivo, sem];
     });
     // Ahorro de cada tarifa negociada contra la inicial del mismo agente, vigencia y línea
@@ -847,7 +847,7 @@ var Tarifador = (function () {
     return datos;
   }
   // Explica de dónde sale el target: contra qué oferta (agente, puerto, naviera, valor, vigencia, fuente). Solo para el team.
-  function motivoTarget(x, mar, esMenor, otros, L, redM) {
+  function motivoTarget(x, mar, esMenor, otros, L, redM, ronda) {
     var ruta = x[K.origen] + ' → ' + x[K.destino] + (mar && x[K.ctnr] ? ' ' + x[K.ctnr] : '');
     var desc = function (o) { var f = function (t) { return fechaCorta(new Date(t)); };
       return (o.agente || 'Sin agente') + (o.linea ? ' · ' + o.linea : '') + ' · ' + valorTxt(o.valor, mar) + ' · ' + (o.polTxt || '') + ' → ' + (o.podTxt || '') + ' · vig. ' + f(o.desde) + '–' + f(o.hasta) + ' (' + o.fuente + ')'; };
@@ -858,7 +858,11 @@ var Tarifador = (function () {
       return 'Cotizó la menor de ' + ruta + ': se pide −' + pct + '. 2ª mejor: ' + desc(seg) + ' (' + otros.length + ' oferta' + (otros.length === 1 ? '' : 's') + ' más).';
     }
     var m = otros.filter(function (o) { return Math.abs(o.valor - L) < 1e-9; }).sort(function (a, b) { return a.fuente === 'cotizador' ? -1 : 1; })[0];
-    if (!m) return 'Igualar la menor de ' + ruta + ': ' + valorTxt(L, mar) + ' (otra versión de este mismo agente para esa vigencia).';
+    if (!m) {
+      var p = (ronda || []).filter(function (o) { return !o.propia && Math.abs(o.valor - L) < 1e-9; })[0];
+      if (p && p.linea && claveTexto(p.linea) !== claveTexto(x[K.carrier])) return 'Igualar la menor de ' + ruta + ': la cotizó este mismo agente con ' + p.linea + ' · ' + valorTxt(L, mar) + '. Ofertas en la ronda: ' + (otros.length + 1) + '.';
+      return 'Igualar la menor de ' + ruta + ': ' + valorTxt(L, mar) + ' (otra versión de este mismo agente para esa vigencia).';
+    }
     return 'Igualar la menor de ' + ruta + ': ' + desc(m) + '. Ofertas en la ronda: ' + (otros.length + 1) + '.';
   }
   // Vuelve a pegar en la base madre (y en la base de gastos) un envío ya guardado en TARIFADOR Cotizaciones, por su ID.
