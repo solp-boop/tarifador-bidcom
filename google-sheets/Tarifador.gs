@@ -1721,6 +1721,16 @@ var Tarifador = (function () {
     return v;
   }
   function clavePegado(v) { return v instanceof Date ? fecha(v) : claveTexto(v); }
+  // Naviera cotizada distinta de la de la lista (FAK, BASKET, etc.): '' si es la misma naviera escrita distinto
+  function varianteLinea(original, deLista) {
+    var k = claveTexto(original), kl = claveTexto(deLista);
+    if (!k || k === kl || claveTexto(ALIAS_LISTA[k] || '') === kl) return '';
+    return String(original).trim();
+  }
+  function varianteDeFila(coment) {
+    var m = String(coment || '').match(/Naviera cotizada:\s*([^·]+)/);
+    return m ? claveTexto(m[1]) : '';
+  }
 
   // Inicial → SIN NEGOCIAR, negociada → Negociado. Una corrección (o una nueva ronda negociada) pisa su propia fila.
   function pegarMaritimo(filas, cfg) {
@@ -1746,15 +1756,22 @@ var Tarifador = (function () {
           var v = valorMar(campo, f), c = M[campo]; if (!listas[c] || v === '' || v === undefined || v === null || typeof v === 'number' || v instanceof Date) return;
           var a = ajustarALista(listas, c, v);
           if (a === null) { if (['ffww', 'pol', 'pod', 'ctnr', 'transporte'].indexOf(campo) >= 0) faltaClave.push(campo + ' "' + v + '"'); else { notas.push(campo + ': ' + v); f['_vacio_' + campo] = true; } ajustes[campo + ' "' + v + '" (no está en la lista)'] = true; }
-          else if (a !== v) { f['_lista_' + campo] = a; ajustes[campo + ' "' + v + '" → "' + a + '"'] = true; }
+          else if (a !== v) {
+            f['_lista_' + campo] = a; ajustes[campo + ' "' + v + '" → "' + a + '"'] = true;
+            // "HAPAG-LLOYD FAK" queda como "HAPAG" en la lista: se guarda la naviera cotizada en Comentarios
+            // y se usa para no pisar la tarifa normal de la misma naviera
+            if (campo === 'linea') { var vr = varianteLinea(v, a); if (vr) f._variante = vr; }
+          }
         });
+        if (f._variante) f.coment = (f.coment ? f.coment + ' · ' : '') + 'Naviera cotizada: ' + f._variante;
         if (faltaClave.length) { saltadas.push((f.pol || '') + ' ' + (f.ctnr || '') + ': ' + faltaClave.join(', ')); return; }
         if (notas.length) f.coment = (f.coment ? f.coment + ' · ' : '') + 'Fuera de lista: ' + notas.join(', ');
         var fila = 0;
         if (f.reemplazar) {
           for (var i = datos.length - 1; i >= 0 && !fila; i--) {
             var r = datos[i] || [];
-            if (claves.every(function (c) { return clavePegado(r[M[c] - 1]) === clavePegado(f['_lista_' + c] !== undefined ? f['_lista_' + c] : f[c]); })) fila = inicio + i;
+            if (claves.every(function (c) { return clavePegado(r[M[c] - 1]) === clavePegado(f['_lista_' + c] !== undefined ? f['_lista_' + c] : f[c]); }) &&
+                varianteDeFila(M.coment ? r[M.coment - 1] : '') === claveTexto(f._variante || '')) fila = inicio + i;
           }
         }
         var esNueva = !fila;
@@ -2056,6 +2073,7 @@ function tarifadorProcesarCola() { return Tarifador.procesarCola(); }
 // Ejecutar a mano desde el editor si un envío quedó a medias: cambiá el ID y ejecutá
 function tarifadorMedirRecalculo() { return Tarifador.medirRecalculo(); }
 function tarifadorReprocesarDelfin() { return Tarifador.reprocesarEnvio('MBD44481', false); }
+// Delfin, Negociado 15/12–31/12: vuelve a pegar cada naviera en su fila (las FAK habían pisado a las normales)
 function tarifador_prepararHojas() { Tarifador.prepararHojas(); }
 function tarifador_generarLinks() { Tarifador.generarLinks(); }
 function tarifador_verificarBaseMadre() { Tarifador.verificarBaseMadre(); }
