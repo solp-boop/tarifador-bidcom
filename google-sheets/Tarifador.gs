@@ -1181,18 +1181,22 @@ var Tarifador = (function () {
   /* Decisiones del team: Aprobar / Pedir mejora / Descartar              */
   /* ------------------------------------------------------------------ */
   function enviarDecisiones() {
-    var ui = SpreadsheetApp.getUi(), cfg = leerAjustes(), sh = hojaCotiz(), datos = valoresCotiz(sh), pend = [], cuenta = { Aprobar: 0, 'Pedir mejora': 0, Descartar: 0 }, agentesMejora = {};
+    var ui = SpreadsheetApp.getUi(), cfg = leerAjustes(), sh = hojaCotiz(), datos = valoresCotiz(sh), pend = [], vencidas = [], cuenta = { Aprobar: 0, 'Pedir mejora': 0, Descartar: 0 }, agentesMejora = {};
     // Antes de mandar, se recalcula: el target sale con todo lo cargado hasta ahora (también lo cargado a mano en la base madre)
     try { datos = recalcular(cfg, sh, datos); } catch (eR) { registrar('Sistema', 'Error al recalcular antes de enviar decisiones', String(eR && eR.message || eR)); }
     datos.forEach(function (x, i) {
       var d = DECISIONES.filter(function (k) { return claveTexto(k) === claveTexto(x[K.decision]); })[0];
       if (!d || x[K.enviada] || x[K.vigente] !== 'SI') return;
+      // No se pide mejora sobre una vigencia que ya terminó (el agente no la puede mejorar)
+      if (d === 'Pedir mejora' && x[K.hasta] instanceof Date && aDia(x[K.hasta]) < aDia(new Date())) { vencidas.push(x[K.ffww] + ' · ' + x[K.origen] + ' ' + (x[K.ctnr] || x[K.carrier]) + ' (venció el ' + fechaCorta(x[K.hasta]) + ', fila ' + (i + 2) + ')'); return; }
       pend.push({ i: i, d: d }); cuenta[d]++;
       agentesMejora[x[K.ffww]] = true;
     });
+    var avisoVenc = vencidas.length ? '\n\nNo se van a mandar ' + vencidas.length + ' pedido(s) de mejora sobre vigencias ya vencidas (borrá la decisión o pedí la mejora sobre la quincena vigente):\n• ' + vencidas.slice(0, 8).join('\n• ') + (vencidas.length > 8 ? '\n• y ' + (vencidas.length - 8) + ' más' : '') : '';
+    if (!pend.length && vencidas.length) { ui.alert('No hay decisiones para mandar.' + avisoVenc); return; }
     if (!pend.length) { ui.alert('No hay decisiones nuevas.\n\nEn "' + HOJA.COTIZ + '" elegí Aprobar, Pedir mejora o Descartar en la columna "Decisión del team" de las filas que quieras resolver.'); return; }
     var nAg = Object.keys(agentesMejora).length;
-    if (!confirmar('Vas a registrar:\n• ' + cuenta.Aprobar + ' aprobada(s)\n• ' + cuenta['Pedir mejora'] + ' pedido(s) de mejora\n• ' + cuenta.Descartar + ' descartada(s)\n\nSe manda un mail a ' + nAg + ' agente(s) con su devolución' + (cfg.teamMails.length ? ', con copia a ' + cfg.teamMails.join(', ') : '') + '.\n\n¿Seguimos?')) return;
+    if (!confirmar('Vas a registrar:\n• ' + cuenta.Aprobar + ' aprobada(s)\n• ' + cuenta['Pedir mejora'] + ' pedido(s) de mejora\n• ' + cuenta.Descartar + ' descartada(s)\n\nSe manda un mail a ' + nAg + ' agente(s) con su devolución' + (cfg.teamMails.length ? ', con copia a ' + cfg.teamMails.join(', ') : '') + '.' + avisoVenc + '\n\n¿Seguimos?')) return;
     var lock = LockService.getScriptLock(); lock.waitLock(20000);
     var porAgente = {}, ahora = new Date();
     try {
@@ -1504,7 +1508,7 @@ var Tarifador = (function () {
     return null;
   }
   // Valor ajustado a una lista desplegable: igual (sin importar mayúsculas/espacios), alias conocido o abreviatura de la lista. null = no hay equivalente.
-  var ALIAS_LISTA = { 'HAPAGLLOYD': 'HAPAG', 'HAPAGLLOYDAG': 'HAPAG', 'YANGMING': 'YML', 'WANHAI': 'WHL', 'HAMBURGSUD': 'HAMBURG SUD', 'CMA': 'CMA CGM', 'MAERSKLINE': 'MAERSK', 'MSK': 'MAERSK',
+  var ALIAS_LISTA = { 'HAPAGLLOYDFAK': 'HAPAG FAK', 'HAPAGFAK': 'HAPAG FAK', 'HAPAGLLOYD': 'HAPAG', 'HAPAGLLOYDAG': 'HAPAG', 'YANGMING': 'YML', 'WANHAI': 'WHL', 'HAMBURGSUD': 'HAMBURG SUD', 'CMA': 'CMA CGM', 'MAERSKLINE': 'MAERSK', 'MSK': 'MAERSK',
     'SINGAPORE': 'Singapur', 'HONGKONG': 'Hong Kong', 'BSAS': 'BUENOS AIRES', 'BUENOSAIRESARGENTINA': 'BUENOS AIRES' };
   function ajustarALista(listas, col, valor) {
     var l = listas[col]; if (!l) return valor;

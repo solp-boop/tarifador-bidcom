@@ -368,7 +368,16 @@ function bindMar() {
   document.querySelectorAll('input[name=mmotivo]').forEach(function (el) { el.onchange = function () { mMotivo = el.value; render(); }; });
   document.getElementById('menviar').onclick = enviarMar;
 }
+function bloqueoExcel(p, idCheck, reenviar) {
+  var R = XLI[p]; if (!R || !R.error) return false;
+  document.getElementById(idCheck).innerHTML = '<div class="alert bad"><b>El archivo "' + esc(R.archivo || '') + '" no se cargó.</b> Lo que está en el formulario son tus valores anteriores, no los del archivo. Corregí el Excel y volvé a subirlo.' +
+    '<div style="margin-top:8px"><button type="button" class="btn" id="' + p + 'sinxl">Enviar igual lo que está en el formulario</button></div></div>';
+  document.getElementById(p + 'sinxl').onclick = function () { XLI[p] = null; reenviar(); };
+  var el = document.getElementById(idCheck); if (el) el.scrollIntoView({ block: 'center' });
+  return true;
+}
 function enviarMar() {
+  if (bloqueoExcel('m', 'mcheck', enviarMar)) return;
   var errs = mErrores();
   if (errs.length) { document.getElementById('mcheck').innerHTML = '<div class="alert bad"><b>No se puede enviar: faltan datos.</b> Completá lo que está en rojo.</div>' + checkHTML(errs); return; }
   if (mUltimo() && !mMotivo) { document.getElementById('mcheck').innerHTML = '<div class="alert bad"><b>Indicá qué es este envío:</b> una tarifa mejorada o una corrección.</div>'; return; }
@@ -530,6 +539,7 @@ function bindAir() {
   document.getElementById('enviar').onclick = enviarAir;
 }
 function enviarAir() {
+  if (bloqueoExcel('a', 'check', enviarAir)) return;
   var errs = aErrores();
   if (errs.length) { document.getElementById('check').innerHTML = '<div class="alert bad"><b>No se puede enviar: faltan datos.</b> Completá lo que está en rojo.</div>' + checkHTML(errs); return; }
   if (aUltimo() && !aMotivo) { document.getElementById('check').innerHTML = '<div class="alert bad"><b>Indicá qué es este envío:</b> una tarifa mejorada o una corrección.</div>'; return; }
@@ -625,7 +635,7 @@ var MAPA_MAR_ACTUAL = [['flete', ['VALOR FLETE']], ['ctnr', ['TIPO CTNR', 'TIPO 
 function deLista(lista, v) { var t = normT(v); if (!t) return ''; var x = (lista || []).filter(function (o) { return normT(o) === t; })[0]; return x || String(v).trim(); }
 function directoDe(v) { var t = normT(v); return !t || t === 'NO' || t === 'DIRECTO' || t === 'DIRECT'; }
 function leerExcelMar(wb) {
-  var L = MR().listas, avisos = [], rutas = [], hojaF = null, tipo = '';
+  var L = MR().listas, avisos = [], rutas = [], hojaF = null, tipo = '', sinFlete = [];
   wb.SheetNames.forEach(function (n) {
     if (hojaF) return;
     var g = grilla(wb.Sheets[n]), e1 = encabezados(g, mapaMarModelo()), e2 = encabezados(g, MAPA_MAR_ACTUAL);
@@ -648,6 +658,7 @@ function leerExcelMar(wb) {
       var x = base(r);
       MR().contenedores.forEach(function (c) { var f = numX(v(r, 'f' + c)); if (f > 0) x.contenedores[c] = { flete: f, dias: numX(v(r, 'd' + c)) }; });
       x._num = numX(v(r, 'ruta')) || rutas.length + 1;
+      if (!Object.keys(x.contenedores).length) { sinFlete.push('Ruta ' + x._num + ' (' + [x.pol, x.naviera].filter(Boolean).join(' · ') + ')'); continue; }   // flete en 0 o vacío: esa naviera no se cotiza
       rutas.push(x);
     }
     // Gastos en origen: conceptos en filas, una columna por ruta
@@ -684,6 +695,7 @@ function leerExcelMar(wb) {
     avisos.push('Tu formato de siempre no trae los gastos en origen desglosados: completalos en cada ruta antes de enviar.');
   }
   if (!rutas.length) return { error: 'La hoja "' + hojaF.n + '" no tiene rutas con flete cargado.' };
+  if (sinFlete.length) avisos.unshift(sinFlete.length + ' fila(s) con flete en 0 o vacío no se cargaron (se toman como no cotizadas): ' + sinFlete.slice(0, 6).join(', ') + (sinFlete.length > 6 ? ' y ' + (sinFlete.length - 6) + ' más' : '') + '.');
   rutas.forEach(function (x) { delete x._num; x.gastos = gastosBase(x.gastos); });
   return { rutas: rutas, vig: vig, avisos: avisos, formato: tipo === 'modelo' ? 'modelo BIDCOM' : 'formato de siempre' };
 }
@@ -761,7 +773,7 @@ function subirExcel(p, archivo) {
       if (faltan.length && res.formato !== 'modelo BIDCOM') res.faltan = faltan;   // su Excel de siempre: se carga, pero no se puede enviar hasta completar
       else if (faltan.length) {
         mVig = antes.mVig; aVig = antes.aVig; mForm = antes.mForm; aForm = antes.aForm; mPrecarga = antes.mPrecarga; aPrecarga = antes.aPrecarga; mMotivo = antes.mMotivo; aMotivo = antes.aMotivo;
-        res = { archivo: archivo.name, error: 'El archivo está incompleto y no se cargó. Completá lo que falta en el Excel (la columna Control te lo marca) y volvé a subirlo.', faltan: faltan };
+        res = { archivo: archivo.name, error: 'El archivo no se cargó porque le faltan datos. Lo que ves abajo NO es tu archivo: son los valores que ya tenías cargados. Completá lo que falta en el Excel y volvé a subirlo.', faltan: faltan };
       }
     }
     XLI[p] = res; render(); var el = document.getElementById(p + 'xlres'); if (el) el.scrollIntoView({ block: 'center' });
@@ -769,7 +781,9 @@ function subirExcel(p, archivo) {
   lector.readAsArrayBuffer(archivo);
 }
 function aplicarExcel(p, res) {
-  var v = p === 'm' ? mVig : aVig;
+  var v = p === 'm' ? mVig : aVig, antes = v.desde + '|' + v.hasta;
+  if (valido(res.vig.desde) && valido(res.vig.hasta) && res.vig.desde + '|' + res.vig.hasta !== antes)
+    res.avisos.unshift('Ojo con la vigencia: el archivo dice ' + fCorta(res.vig.desde) + ' al ' + fCorta(res.vig.hasta) + ' (celdas "Vigencia desde / hasta" de la solapa Fletes) y la tomamos de ahí. Tenías elegida ' + fCorta(v.desde) + ' al ' + fCorta(v.hasta) + '. Si no es la correcta, cambiala arriba antes de enviar' + (res.vig.hasta < D.hoy ? ': la del archivo ya venció.' : '.'));
   if (valido(res.vig.desde)) v.desde = res.vig.desde;
   if (valido(res.vig.hasta)) v.hasta = res.vig.hasta;
   if (!valido(res.vig.desde) || !valido(res.vig.hasta)) res.avisos.unshift('El archivo no trae la vigencia completa: revisala arriba.');
