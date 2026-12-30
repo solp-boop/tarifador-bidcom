@@ -331,7 +331,7 @@ function seccionQuincena(R) {
     var porMin = vals.slice().sort(function (x, y) { return x.mn - y.mn; }), porMed = vals.slice().sort(function (x, y) { return x.m - y.m; });
     var vs = vals.map(function (x) { return x.v; });
     mercado[c] = { mediana: med(vs), min: vs.length ? Math.min.apply(null, vs) : NaN, max: vs.length ? Math.max.apply(null, vs) : NaN, vals: vals, porMin: porMin, porMed: porMed,
-      mejor: vals.slice().sort(function (x, y) { return x.v - y.v; })[0], peor: vals.slice().sort(function (x, y) { return y.v - x.v; })[0] };
+      top: porMin[0], mejor: vals.slice().sort(function (x, y) { return x.v - y.v; })[0], peor: vals.slice().sort(function (x, y) { return y.v - x.v; })[0] };
   });
   var f = function (v) { return isNaN(v) ? '—' : 'USD ' + Math.round(v).toLocaleString('es-AR'); };
   var fd = function (ms) { if (!isFinite(ms)) return '—'; var d = new Date(ms); return ('0' + d.getDate()).slice(-2) + '/' + ('0' + (d.getMonth() + 1)).slice(-2) + '/' + d.getFullYear(); };
@@ -359,8 +359,8 @@ function seccionQuincena(R) {
           return '<td class="n" title="' + esc(tip) + '"' + (best ? ' style="background:var(--ok-soft);color:var(--ok);font-weight:700"' : '') + '>' + f(v) + '</td>';
         }).join('') + '<td>' + (a.neg ? '<span class="chip ok">Negociada</span>' : '<span class="chip neu">Inicial</span>') + '</td></tr>';
     }).join('') +
-    [['Mediana del mercado', 'mediana'], ['Mínimo del mercado', 'min'], ['Máximo del mercado', 'max']].map(function (x, i) {
-      return '<tr style="' + (i === 0 ? 'border-top:2px solid var(--line);' : '') + 'background:var(--sunken)"><td colspan="4"><b>' + x[0] + '</b></td>' + cols.map(function (c) {
+    [['Mediana', 'mediana'], ['Mínimo', 'min'], ['Máximo', 'max']].map(function (x, i) {
+      return '<tr style="' + (i === 0 ? 'border-top:2px solid var(--line);' : '') + 'background:var(--sunken)"><td colspan="4"><b>' + x[0] + ' entre agentes</b>' + (S.qVal === 'med' ? ' <span class="m">(sobre la mediana de cada uno)</span>' : '') + '</td>' + cols.map(function (c) {
         var m = mercado[c], who = x[1] === 'min' ? m.mejor : x[1] === 'max' ? m.peor : null;
         return '<td class="n"><b>' + f(m[x[1]]) + '</b>' + (who ? '<br><span class="m">' + esc(who.a) + '</span>' : '') + '</td>';
       }).join('') + '<td></td></tr>';
@@ -368,14 +368,14 @@ function seccionQuincena(R) {
   // Benchmark
   var foco = S.qFoco && ag[S.qFoco] ? ag[S.qFoco] : null;
   var filasB = [
-    ['Mejor tarifa del mercado', function (c) { var m = mercado[c]; return m.mejor ? f(m.mejor.v) + '<br><span class="m">' + esc(m.mejor.a) + '</span>' : '—'; }],
-    ['Mediana del mercado', function (c) { return f(mercado[c].mediana); }],
+    ['Mejor tarifa del mercado', function (c) { var m = mercado[c]; return m.top ? f(m.top.mn) + '<br><span class="m">' + esc(m.top.a) + '</span>' : '—'; }],
+    ['Mediana del mercado' + (S.qVal === 'med' ? ' <span class="m">(de las medianas de cada agente)</span>' : ''), function (c) { return f(mercado[c].mediana); }],
     ['Target de negociación (−' + S.qPct + '% mediana)', function (c) { var m = mercado[c].mediana; return isNaN(m) ? '—' : '<b>' + f(m * (1 - S.qPct / 100)) + '</b>'; }],
-    ['Ahorro máximo por contenedor (mediana − mejor)', function (c) { var m = mercado[c]; return m.mejor && !isNaN(m.mediana) ? f(m.mediana - m.mejor.v) : '—'; }]
+    ['Ahorro máximo por contenedor (mediana − mejor)', function (c) { var m = mercado[c]; return m.top && !isNaN(m.mediana) ? f(m.mediana - m.top.mn) : '—'; }]
   ];
   if (foco) filasB.splice(2, 0,
-    ['Tarifa de ' + esc(foco.agente), function (c) { var v = val(foco, c); return isNaN(v) ? '<span class="m">No cotizó</span>' : f(v); }],
-    ['Brecha de ' + esc(foco.agente) + ' vs la mejor', function (c) { var v = val(foco, c), m = mercado[c]; if (isNaN(v) || !m.mejor) return '—'; var d = v - m.mejor.v; return d <= 0 ? '<span class="chip ok">Es la mejor</span>' : f(d) + ' <span class="m">' + pct(d / m.mejor.v, true) + '</span>'; }]);
+    ['Mejor tarifa de ' + esc(foco.agente), function (c) { var xs = (foco.c[c] || []).map(function (r) { return r.flete; }); if (!xs.length) return '<span class="m">No cotizó</span>'; return f(Math.min.apply(null, xs)) + (xs.length > 1 ? '<br><span class="m">mediana ' + f(med(xs)) + '</span>' : ''); }],
+    ['Brecha de ' + esc(foco.agente) + ' vs la mejor', function (c) { var xs = (foco.c[c] || []).map(function (r) { return r.flete; }), m = mercado[c]; if (!xs.length || !m.top) return '—'; var d = Math.min.apply(null, xs) - m.top.mn; return d <= 0 ? '<span class="chip ok">Es la mejor</span>' : f(d) + ' <span class="m">' + pct(d / m.top.mn, true) + '</span>'; }]);
   h += '<div class="grid2" style="margin-top:12px"><div><h3 style="font-size:13px;margin:0 0 6px">Benchmark de mercado</h3><div class="tw"><table><thead><tr><th scope="col"></th>' + cols.map(function (c) { return '<th class="n" scope="col">' + esc(c) + '</th>'; }).join('') + '</tr></thead><tbody>' +
     filasB.map(function (x) { return '<tr><td>' + x[0] + '</td>' + cols.map(function (c) { return '<td class="n">' + x[1](c) + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table></div></div>';
   // Rankings
