@@ -88,7 +88,8 @@
 var D = <?!= datos ?>;
 var CLAVE = '<?!= clave ?>';
 var MESES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
-var modo = D.pedidos.length ? D.pedidos[0].modo : 'mar';
+var MODOS = D.modos && D.modos.length ? D.modos : ['mar', 'air'];
+var modo = D.pedidos.length && MODOS.indexOf(D.pedidos[0].modo) >= 0 ? D.pedidos[0].modo : MODOS[0];
 try { if (!D.pedidos.length) modo = localStorage.getItem('bidcom-modo') || 'mar'; } catch (e) {}
 
 // Tema claro / oscuro: lo elige cada persona y se recuerda en su navegador
@@ -194,7 +195,8 @@ function motivoHTML(nombre, actual, u, hayPedido) {
 }
 function render() {
   document.getElementById('who').textContent = D.agente;
-  document.getElementById('modos').innerHTML = [['mar', 'Marítimo'], ['air', 'Aéreo']].map(function (m) {
+  if (MODOS.indexOf(modo) < 0) modo = MODOS[0];
+  document.getElementById('modos').innerHTML = [['mar', 'Marítimo'], ['air', 'Aéreo']].filter(function (m) { return MODOS.indexOf(m[0]) >= 0; }).map(function (m) {
     return '<button type="button" role="tab" data-modo="' + m[0] + '" aria-selected="' + (modo === m[0]) + '">' + m[1] + (pedidosDe(m[0]).length ? '<span class="punto" title="Pedido de mejora"></span>' : '') + '</button>'; }).join('');
   document.querySelectorAll('[data-modo]').forEach(function (b) { b.onclick = function () { modo = b.getAttribute('data-modo'); try { localStorage.setItem('bidcom-modo', modo); } catch (e) {} render(); window.scrollTo(0, 0); }; });
   var y = window.scrollY;

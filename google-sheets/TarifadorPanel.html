@@ -244,7 +244,7 @@ function tablaCobertura() {
   var vig = {}; registros(true).forEach(function (r) { if (r.desde <= h && (isNaN(r.hasta) || r.hasta >= h)) { var k = norm(r.agente); (vig[k] = vig[k] || {})[m === 'air' ? r.origen : rutaDe(r)] = 1; } });
   var ped = {}; (D.pedidos || []).forEach(function (p) { if (p.modo === m) { var k = norm(p.agente); if (!ped[k] || p.limite > ped[k]) ped[k] = p.limite; } });
   var totAir = (D.rutasAir || []).length;
-  var filas = (D.cob || []).filter(function (a) { return !S.agente || a.n === S.agente; }).map(function (a) {
+  var filas = (D.cob || []).filter(function (a) { return (!S.agente || a.n === S.agente) && (!a.ms || a.ms.indexOf(m) >= 0); }).map(function (a) {
     var hasta = a[m], dh = dia(hasta), k = norm(a.n), rutas = Object.keys(vig[k] || {});
     var est = !hasta ? 0 : dh < h ? 1 : dh <= lim ? 2 : 3;
     return { n: a.n, hasta: hasta, est: est, rutas: rutas, ped: ped[k] || '' };

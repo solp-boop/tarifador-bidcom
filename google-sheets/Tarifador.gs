@@ -72,6 +72,8 @@ var Tarifador = (function () {
     ['gastosMeses', 'Validez de los gastos en origen (meses)', 1, 'Se escribe en la columna de validez. Unos días antes, el agente recibe un aviso para volver a cotizarlos.'],
     ['PEDIDOS DE TARIFAS'],
     ['recordatorioDiario', 'Recordatorio diario a quien no envió (SI/NO)', 'SI', 'SI = desde el día siguiente al pedido y hasta la fecha límite, el agente que no envió recibe un recordatorio por día (con copia al team). Al pasar la fecha límite, el team recibe el resumen de quién cotizó y quién no.'],
+    ['soloAereo', 'Agentes que cotizan solo aéreo (nombres, separados por coma)', '', 'Estos agentes solo ven la solapa Aéreo en su link y solo reciben pedidos de tarifas aéreas.'],
+    ['soloMar', 'Agentes que cotizan solo marítimo (nombres, separados por coma)', '', 'Estos agentes solo ven la solapa Marítimo en su link y solo reciben pedidos de tarifas marítimas.'],
     ['plazoSinTarifa', 'Plazo para cargar si no tiene tarifa (días)', 3, 'Agente activo sin tarifa vigente de un modo (marítimo o aéreo, mirando base madre y cotizador): se le pide automáticamente, con este plazo, y sigue el recordatorio diario.'],
     ['LINK'],
     ['formUrl', 'Link del formulario (aplicación web)', '', 'La URL /exec de Implementar > Gestionar implementaciones. Vacío = la que informa Google. Con esta se arman los links de los agentes.']
@@ -348,6 +350,13 @@ var Tarifador = (function () {
       cfg.agentes.push({ fila: FILA_DATOS + i, codigo: String(r[A]).trim(), nombre: String(r[A + 1]).trim(), email: String(r[A + 2]).trim(), activo: String(r[A + 3]).trim().toUpperCase() === 'SI',
         clave: String(r[A + 4]).trim(), link: String(r[A + 5]).trim(), contacto: String(r[A + 6] || '').trim(), sinLocales: String(r[A + 7] || '').trim().toUpperCase() === 'SI' });
     });
+    // Modos que cotiza cada agente (por defecto, los dos)
+    var lista = function (x) { return String(x || '').split(/[,;\n]+/).map(claveTexto).filter(String); };
+    var soloA = lista(v.soloAereo), soloM = lista(v.soloMar);
+    cfg.agentes.forEach(function (a) {
+      var k = claveTexto(a.nombre), kc = claveTexto(a.codigo);
+      a.modos = soloA.indexOf(k) >= 0 || (kc && soloA.indexOf(kc) >= 0) ? [MODO.AIR] : soloM.indexOf(k) >= 0 || (kc && soloM.indexOf(kc) >= 0) ? [MODO.MAR] : [MODO.MAR, MODO.AIR];
+    });
     var R = BLOQUE.RUTAS_AIR - 1;
     cfg.rutasAir = d.filter(function (r) { return String(r[R]).trim() && String(r[R + 2]).trim().toUpperCase() === 'SI'; })
       .map(function (r) { return { origen: String(r[R]).trim(), destino: String(r[R + 1]).trim() }; });
@@ -459,7 +468,7 @@ var Tarifador = (function () {
         return { desde: e.desde, hasta: e.hasta, version: e.version, recibido: e.recibido, tipo: e.tipo, motivo: e.motivo, rutas: e.orden.length, estado: estadoParaAgente(e) }; }) };
     }
     var mar = armar(MODO.MAR), air = armar(MODO.AIR);
-    return { agente: agente.nombre, hoy: fecha(new Date()), pedidos: pedidos,
+    return { agente: agente.nombre, hoy: fecha(new Date()), pedidos: pedidos, modos: (agente.modos || [MODO.MAR, MODO.AIR]).map(function (m) { return m === MODO.AIR ? 'air' : 'mar'; }),
       mar: { localesAceptado: cfg.locales, sinLocales: !!agente.sinLocales, listas: cfg.listas, contenedores: CONTENEDORES, ultimos: mar.ultimos, envios: mar.envios },
       air: { rutas: cfg.rutasAir, notas: cfg.notasAir, peso: cfg.peso, breaks: BREAKS, conceptos: CONCEPTOS, unidades: UNIDADES, ultimos: air.ultimos, envios: air.envios } };
   }
@@ -1119,7 +1128,7 @@ var Tarifador = (function () {
     return {
       hoy: fecha(hoy), mar: mar, air: air, pend: pend, estados: estados, errores: errores,
       agentes: activos.map(function (a) { return a.nombre; }),
-      cob: activos.map(function (a) { var c = cob[claveTexto(a.nombre)] || {}; return { n: a.nombre, mar: c.mar || '', air: c.air || '' }; }),
+      cob: activos.map(function (a) { var c = cob[claveTexto(a.nombre)] || {}; return { n: a.nombre, mar: c.mar || '', air: c.air || '', ms: a.modos.map(function (m) { return m === MODO.AIR ? 'air' : 'mar'; }) }; }),
       pedidos: pedidos, rutasAir: (cfg.rutasAir || []).map(function (r) { return r.origen; }),
       hojas: { marIni: cfg.marIni, marNeg: cfg.marNeg, airIni: cfg.airIni, airNeg: cfg.airNeg, cotiz: HOJA.COTIZ }, diasAviso: cfg.diasAviso
     };
@@ -1394,7 +1403,7 @@ var Tarifador = (function () {
     cfg.agentes.forEach(function (a) {
       if (!a.activo || /PRUEBA/i.test(a.codigo) || (!a.email && !cfg.teamMails.length)) return;
       var c = cob[claveTexto(a.nombre)] || {};
-      [MODO.MAR, MODO.AIR].forEach(function (m) {
+      a.modos.forEach(function (m) {
         if (abiertos[claveTexto(a.nombre) + '|' + m]) return;
         var h = c[m] ? aFecha(c[m]) : null, dias = h ? Math.round((aDia(h) - hoy) / 86400000) : -1;
         if (h && dias > cfg.diasAviso) return;                                    // tiene tarifa vigente de sobra
@@ -1416,7 +1425,7 @@ var Tarifador = (function () {
     var cfg = leerAjustes(), act = cfg.agentes.filter(function (a) { return a.activo; }), cob = coberturaAgentes(cfg);
     var hoy = new Date(), lim = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() + 3), desde = new Date(lim.getFullYear(), lim.getMonth(), lim.getDate() + 1);
     var iso = function (d) { return Utilities.formatDate(d, Session.getScriptTimeZone(), 'yyyy-MM-dd'); };
-    var ags = act.map(function (a) { var c = cob[claveTexto(a.nombre)] || {}; return { n: a.nombre, e: a.email, mar: c[MODO.MAR] || '', air: c[MODO.AIR] || '' }; });
+    var ags = act.map(function (a) { var c = cob[claveTexto(a.nombre)] || {}; return { n: a.nombre, e: a.email, mar: c[MODO.MAR] || '', air: c[MODO.AIR] || '', ms: a.modos.map(function (m) { return m === MODO.AIR ? 'air' : 'mar'; }) }; });
     var html = '<div style="font:14px Arial,sans-serif;color:#15212e;box-sizing:border-box">' +
       '<style>*{box-sizing:border-box}input,select{font:inherit}.ok{color:#1e7a3c}.no{color:#b3261e;font-weight:bold}.s{color:#5b6876;font-size:12px}</style>' +
       '<p style="margin:0 0 10px">Quedan tildados solo los agentes activos <b>sin tarifa cargada</b> para esa vigencia (base madre y Tarifador). Les llega un mail con su link y la fecha límite, con copia al team.</p>' +
@@ -1428,8 +1437,8 @@ var Tarifador = (function () {
       '<script>var HOY="' + iso(hoy) + '",AG=' + JSON.stringify(ags).replace(/</g, '\\u003c') + ';' +
       'function fc(s){var x=s.split("-");return x[2]+"/"+x[1];}function esc(t){return String(t).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;"}[c];});}' +
       'function pinta(){var m=document.getElementById("m").value,d=document.getElementById("d").value,ms=m==="Ambos"?["mar","air"]:[m==="Aéreo"?"air":"mar"],falt=0;' +
-      'document.getElementById("lista").innerHTML=AG.map(function(a,i){var fal=ms.filter(function(k){return !a[k]||a[k]<d;});if(fal.length)falt++;' +
-      'var est=ms.map(function(k){var nom=k==="mar"?"Marítimo":"Aéreo";return a[k]&&a[k]>=d?"<span class=ok>"+nom+": vigente hasta "+fc(a[k])+"</span>":"<span class=no>"+nom+": "+(a[k]?(a[k]<HOY?"venció el ":"vence el ")+fc(a[k]):"sin tarifa cargada")+"</span>";}).join(" · ");' +
+      'document.getElementById("lista").innerHTML=AG.map(function(a,i){var mk=ms.filter(function(k){return a.ms.indexOf(k)>=0;});if(!mk.length)return "";var fal=mk.filter(function(k){return !a[k]||a[k]<d;});if(fal.length)falt++;' +
+      'var est=mk.map(function(k){var nom=k==="mar"?"Marítimo":"Aéreo";return a[k]&&a[k]>=d?"<span class=ok>"+nom+": vigente hasta "+fc(a[k])+"</span>":"<span class=no>"+nom+": "+(a[k]?(a[k]<HOY?"venció el ":"vence el ")+fc(a[k]):"sin tarifa cargada")+"</span>";}).join(" · ");' +
       'return "<label style=\\"display:block;padding:4px 0;border-bottom:1px solid #f0f0f0\\"><input type=checkbox class=ag data-i="+i+" data-m=\\""+fal.join(",")+"\\""+(fal.length?" checked":"")+"> <b>"+esc(a.n)+"</b> <span class=s>"+(a.e?esc(a.e):"sin email: va al team")+"</span><br><span style=\\"margin-left:22px;font-size:12px\\">"+est+"</span></label>";}).join("");' +
       'document.getElementById("cuenta").textContent="("+falt+" de "+AG.length+" sin tarifa)";}' +
       'document.getElementById("m").onchange=pinta;document.getElementById("d").onchange=pinta;pinta();' +
@@ -1449,7 +1458,7 @@ var Tarifador = (function () {
     var modos = d.modo === 'Ambos' ? [MODO.MAR, MODO.AIR] : [d.modo === MODO.AIR ? MODO.AIR : MODO.MAR], lote = 'M' + Date.now(), nuevos = [], n = 0;
     (d.agentes || []).forEach(function (x) {
       var a = ag[typeof x === 'string' ? x : x.nombre]; if (!a || !a.activo || (!a.email && !cfg.teamMails.length)) return;
-      var ms = x && x.modos && x.modos.length ? x.modos.filter(function (m) { return modos.indexOf(m) >= 0; }) : modos;
+      var ms = (x && x.modos && x.modos.length ? x.modos.filter(function (m) { return modos.indexOf(m) >= 0; }) : modos).filter(function (m) { return a.modos.indexOf(m) >= 0; });
       ms.forEach(function (m) {
         mailPedido(cfg, a, m, desde, limite, null, false); n++;
         nuevos.push({ lote: lote, origen: 'Manual', creado: Date.now(), modo: m, agente: a.nombre, desde: desde ? desde.getTime() : null, limite: limite.getTime() });
