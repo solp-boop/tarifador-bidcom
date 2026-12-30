@@ -485,41 +485,71 @@ var Tarifador = (function () {
 
     var lock = LockService.getScriptLock(); lock.waitLock(20000);
     try {
-      var sh = hojaCotiz(), datos = valoresCotiz(sh), ids = {}, previas = [];
+      var sh = hojaCotiz(), datos = valoresCotiz(sh), ids = {}, previas = [], exacta = false, actualizacion = false;
+      var nd = aDia(envio.desde), nh = aDia(envio.hasta), DIA = 86400000, hoyD = aDia(new Date());
       datos.forEach(function (r, i) {
-        if (r[K.ffww] === agente.nombre && r[K.modo] === modo && fecha(r[K.desde]) === envio.desde) { ids[r[K.id]] = true; if (r[K.vigente] === 'SI') previas.push(i); }
+        if (r[K.ffww] !== agente.nombre || r[K.modo] !== modo) return;
+        var mismo = fecha(r[K.desde]) === envio.desde;
+        // Actualización: la nueva "desde" cae dentro de una vigencia que sigue vigente (ej. vigente 15–31/12 y llega una desde el 20/12)
+        var dentro = !mismo && r[K.vigente] === 'SI' && aDia(r[K.desde]) < nd && mismaRonda(aDia(r[K.desde]), aDia(r[K.hasta]), nd, nh);
+        if (mismo || dentro) { ids[r[K.id]] = true; if (r[K.vigente] === 'SI') previas.push(i); if (mismo) exacta = true; else actualizacion = true; }
       });
       var version = Object.keys(ids).length + 1;
       var motivo = version === 1 ? 'primero' : envio.motivo;
+      if (version > 1 && !exacta && motivo !== 'correccion') motivo = 'negociada';     // actualización con otra fecha desde
       if (version > 1 && motivo !== 'correccion' && motivo !== 'negociada') return { ok: false, errores: ['Ya enviaste tarifas para esta vigencia. Indicá si este envío corrige un error o es una tarifa mejorada.'] };
 
       var previo = {};
-      previas.forEach(function (i) { var r = datos[i]; previo[claveLinea(r[K.origen], r[K.destino], r[K.carrier], r[K.ctnr])] = { tipo: r[K.tipo] || TIPOS.INICIAL, estado: r[K.estado], total: num(r[K.total]), flete: num(r[K.flete]) }; });
+      previas.forEach(function (i) { var r = datos[i]; previo[claveLinea(r[K.origen], r[K.destino], r[K.carrier], r[K.ctnr])] = { i: i, tipo: r[K.tipo] || TIPOS.INICIAL, estado: r[K.estado], total: num(r[K.total]), flete: num(r[K.flete]), desde: aFecha(r[K.desde]) }; });
+      var cortadas = {}, usadas = {};
 
       var lineas = modo === MODO.MAR ? lineasMar(envio) : lineasAir(envio, cfg.peso);
       lineas.forEach(function (l) {
         var p = previo[claveLinea(l.origen, l.destino, l.carrier, l.ctnr)];
         l.correccion = false;
+        if (p) usadas[p.i] = true;
         if (motivo === 'primero' || !p) { l.tipo = TIPOS.INICIAL; l.motivo = motivo === 'primero' ? MOTIVOS.primero : MOTIVOS.nueva; l.pegar = true; l.estado = ESTADOS.REVISAR; return; }
         if (motivo === 'correccion') { l.tipo = p.tipo; l.motivo = MOTIVOS.correccion; l.pegar = true; l.correccion = true; l.estado = p.tipo === TIPOS.NEGOCIADA ? ESTADOS.RESPUESTA : ESTADOS.REVISAR; return; }
         var pedida = p.estado === ESTADOS.PEDIDA, cambio = Math.abs((l.total || 0) - (p.total || 0)) > 1e-6 || Math.abs((l.flete || 0) - (p.flete || 0)) > 1e-6;
         l.antes = p.total;
         if (pedida || cambio) { l.tipo = TIPOS.NEGOCIADA; l.motivo = MOTIVOS.negociada + (cambio ? '' : ' (sin cambios)'); l.pegar = true; l.estado = ESTADOS.RESPUESTA; }
         else { l.tipo = p.tipo; l.motivo = MOTIVOS.sinCambios; l.pegar = false; l.estado = p.estado; }
+        // Validez de la nueva tarifa:
+        //  · baja (mejora) o igual → aplica a todo el período de la tarifa anterior
+        //  · sube (aumento) → rige desde la fecha que indica el agente, nunca antes del día en que la carga;
+        //    hasta el día anterior sigue vigente la tarifa anterior
+        var sube = (l.flete || 0) > (p.flete || 0) + 1e-6, d0p = aDia(p.desde);
+        if (sube) {
+          var efectivo = Math.max(nd, hoyD);
+          if (efectivo > d0p) {
+            l.desde = new Date(efectivo);
+            l.cortar = { desde: fecha(p.desde), hasta: fecha(new Date(efectivo - DIA)), tipo: p.tipo };
+            l.motivo += ' · aumento desde ' + fechaCorta(l.desde);
+            cortadas[p.i] = new Date(efectivo - DIA);
+          }
+        } else if (actualizacion) { l.desde = p.desde; }
       });
+      // En una actualización con otra fecha "desde", las líneas que el agente no volvió a mandar siguen vigentes
+      if (actualizacion && !exacta) previas = previas.filter(function (i) { return usadas[i]; });
 
       // Las filas del envío anterior dejan de ser la última versión (quedan guardadas)
       var ahora = new Date(), id = (modo === MODO.MAR ? 'M' : 'A') + Utilities.getUuid().replace(/-/g, '').slice(0, 7).toUpperCase();
       if (previas.length) {
         var marcaH = fechaHora(new Date());
         previas.forEach(function (i) {
-          var r = datos[i], est = r[K.estado] === ESTADOS.PEDIDA ? ESTADOS.RESPONDIDA : ESTADOS.REEMPLAZADA;
+          var r = datos[i];
+          if (cortadas[i]) {                                            // aumento: la tarifa anterior sigue hasta el día previo
+            r[K.hasta] = cortadas[i];
+            r[K.historial] = (r[K.historial] ? String(r[K.historial]) + '\n' : '') + marcaH + ' · Vigente hasta ' + fechaCorta(cortadas[i]) + ': desde el día siguiente rige el aumento de v' + version + ' (' + id + ')';
+            return;
+          }
+          var est = r[K.estado] === ESTADOS.PEDIDA ? ESTADOS.RESPONDIDA : ESTADOS.REEMPLAZADA;
           r[K.vigente] = 'NO'; r[K.estado] = est;
           r[K.historial] = (r[K.historial] ? String(r[K.historial]) + '\n' : '') + marcaH + ' · ' + (est === ESTADOS.RESPONDIDA ? 'Respondida' : 'Reemplazada') + ' por v' + version + ' (' + id + ')';
         });
         // Se escribe el tramo de filas afectado de una vez por columna (antes era celda por celda y tardaba minutos con envíos grandes)
         var iMin = Math.min.apply(null, previas), iMax = Math.max.apply(null, previas);
-        [K.vigente, K.estado, K.historial].forEach(function (col) {
+        [K.vigente, K.estado, K.historial, K.hasta].forEach(function (col) {
           sh.getRange(iMin + 2, col + 1, iMax - iMin + 1, 1).setValues(datos.slice(iMin, iMax + 1).map(function (r) { return [r[col]]; }));
         });
       }
@@ -529,9 +559,9 @@ var Tarifador = (function () {
       var filas = lineas.map(function (l) {
         var f = []; for (var c = 0; c < CZ.length; c++) f.push('');
         f[K.id] = id; f[K.recibido] = ahora; f[K.modo] = modo; f[K.ffww] = agente.nombre; f[K.contacto] = agente.contacto || ''; f[K.version] = version; f[K.vigente] = 'SI';
-        f[K.tipo] = l.tipo; f[K.motivo] = l.motivo; f[K.desde] = desde; f[K.hasta] = hasta; f[K.origen] = l.origen; f[K.destino] = l.destino; f[K.carrier] = l.carrier; f[K.ctnr] = l.ctnr;
+        f[K.tipo] = l.tipo; f[K.motivo] = l.motivo; f[K.desde] = l.desde || desde; f[K.hasta] = hasta; f[K.origen] = l.origen; f[K.destino] = l.destino; f[K.carrier] = l.carrier; f[K.ctnr] = l.ctnr;
         f[K.flete] = l.flete; f[K.total] = l.total; f[K.locales] = l.locales; f[K.gorigen] = l.gorigen; f[K.estado] = l.estado;
-        f[K.detalle] = JSON.stringify(modo === MODO.MAR ? { ruta: l.ruta, r: l.r } : { r: l.r, g: l.g });
+        f[K.detalle] = JSON.stringify(modo === MODO.MAR ? { ruta: l.ruta, r: l.r, cortar: l.cortar } : { r: l.r, g: l.g, cortar: l.cortar });
         var alerta = modo === MODO.MAR && !agente.sinLocales && l.locales > cfg.locales ? ' · Locales ARG USD ' + l.locales + ' (aceptado ' + cfg.locales + ')' : '';
         f[K.historial] = stamp + ' · Recibida v' + version + ', ' + l.tipo.toLowerCase() + ' (' + l.motivo + ')' + deArchivo + alerta;
         return f;
@@ -609,7 +639,7 @@ var Tarifador = (function () {
     var lineas = filas.map(function (x) {
       var det = leerDetalle(x[K.detalle]), r = det.r || {}, motivoL = String(x[K.motivo] || '');
       var l = { pegar: !!job.reemplazar || motivoL !== MOTIVOS.sinCambios, correccion: !!job.reemplazar || motivoL === MOTIVOS.correccion, tipo: x[K.tipo], motivo: motivoL, r: r, g: det.g || [],
-        origen: x[K.origen], destino: x[K.destino], carrier: x[K.carrier], ctnr: x[K.ctnr], flete: num(x[K.flete]) };
+        origen: x[K.origen], destino: x[K.destino], carrier: x[K.carrier], ctnr: x[K.ctnr], flete: num(x[K.flete]), desde: aFecha(x[K.desde]), cortar: det.cortar || null };
       if (modo === MODO.MAR) { l.ruta = det.ruta; l.dias = num(((r.contenedores || {})[x[K.ctnr]] || {}).dias); }
       return l;
     }).filter(function (l) { return modo === MODO.MAR ? l.r && l.r.pol : l.r && l.r.origen; });
@@ -646,6 +676,14 @@ var Tarifador = (function () {
     return 'Envío ' + x0[K.id] + ' (' + x0[K.ffww] + ', ' + filas.length + ' tarifas) en cola: se procesa en segundo plano en unos minutos.';
   }
 
+  // Aumentos: no aplican a todo el período, rigen desde la fecha informada (nunca antes del día de carga)
+  function avisoAumentos(lineas, desde) {
+    var por = {};
+    lineas.forEach(function (l) { if (l.cortar) { var k = fechaCorta(l.desde); por[k] = (por[k] || 0) + 1; } });
+    var ks = Object.keys(por); if (!ks.length) return '';
+    return '<p style="background:#fff6e5;border:1px solid #f0c36d;border-radius:6px;padding:8px 10px"><b>Aumentos:</b> ' + ks.map(function (k) { return por[k] + ' tarifa(s) suben y rigen desde el ' + k; }).join('; ') +
+      '. Hasta el día anterior sigue vigente tu tarifa previa. Las tarifas que bajan aplican a toda la vigencia.</p>';
+  }
   // Confirmación al agente apenas se guarda su envío: qué recibimos y qué pasa después
   function mailConfirmacion(cfg, agente, modo, lineas, desde, hasta, version, id, motivo) {
     if (!agente.email) return;
@@ -662,6 +700,7 @@ var Tarifador = (function () {
     var cuerpo = '<p>Hola ' + esc(agente.nombre) + ':</p>' +
       '<p><b>Recibimos ' + que + ' correctamente.</b> La carga fue satisfactoria y ya está en manos del team de BIDCOM.</p>' +
       '<p>' + esc(modo) + ' · vigencia ' + esc(fechaCorta(desde)) + ' al ' + esc(fechaCorta(hasta)) + ' · versión ' + version + ' · ' + lineas.length + ' tarifa(s) · ID ' + esc(id) + '</p>' +
+      avisoAumentos(lineas, desde) +
       '<p style="margin:14px 0 0"><b>Lo que cotizaste</b></p>' + htmlTabla(enc, filas) +
       '<p style="font-size:12px;color:#5b6876">' + (mar ? 'Flete por contenedor, sin Recarga IMO, Locales ARG ni gastos en origen.' : 'Tarifas en USD/kg por rango de peso.') + '</p>' +
       '<p><b>Qué sigue:</b> el team revisa las tarifas y te manda la devolución por mail (aprobadas, pedido de mejora o no seleccionadas). Si necesitás corregir algo, entrá con tu link y enviá una nueva versión.</p>' +
@@ -1036,8 +1075,9 @@ var Tarifador = (function () {
         var agente = String(aereo ? v('agente') : v('ffww')).trim();
         if (!agente) return;
         filas.push([tipo, agente, String(aereo ? v('origen') : v('pol')).trim(), String(aereo ? v('destino') : v('pod')).trim(),
-          String(aereo ? v('aerolinea') : v('linea')).trim(), aereo ? '' : tipoCtnr(v('ctnr')), fecha(desde), hasta instanceof Date ? fecha(hasta) : '',
-          Math.round(precio * 100) / 100, isNaN(extra) ? '' : extra, inicio + i].concat(aereo ? [['minimo', 'r45', 'r100', 'r300', 'r500', 'r1000', 'fuel', 'imo', 'origenUsd', 'destinoUsd'].map(function (k) { var n = numBase(v(k)); return isNaN(n) ? '' : n; })] : []));
+          aereo ? String(v('aerolinea')).trim() : navieraPanel(v('linea'), v('coment')), aereo ? '' : tipoCtnr(v('ctnr')), fecha(desde), hasta instanceof Date ? fecha(hasta) : '',
+          Math.round(precio * 100) / 100, isNaN(extra) ? '' : extra, inicio + i].concat(aereo ? [['minimo', 'r45', 'r100', 'r300', 'r500', 'r1000', 'fuel', 'imo', 'origenUsd', 'destinoUsd'].map(function (k) { var n = numBase(v(k)); return isNaN(n) ? '' : n; })]
+          : [[numBase(v('flete')) || '', numBase(v('imo')) || '']]));
       });
       return { filas: filas };
     } catch (e) { return { filas: [], error: nombre + ': ' + (e && e.message || e) }; }
@@ -1672,21 +1712,32 @@ var Tarifador = (function () {
         porRuta[k].forEach(function (l) {
           var r = l.r;
           // Como en el histórico: Tipo de Servicio = DIRECTO o TRASBORDO; Transbordo = el puerto (vacío si es directo)
+          if (l.cortar) filas.push({ soloHasta: true, tipo: l.cortar.tipo, transporte: 'Maritimo', ffww: agente.nombre, pol: r.pol, pod: r.pod, linea: r.naviera, ctnr: l.ctnr,
+            desde: aFecha(l.cortar.desde), hasta: aFecha(l.cortar.hasta) });
           filas.push({ tipo: l.tipo, reemplazar: l.correccion || l.tipo === TIPOS.NEGOCIADA, transporte: 'Maritimo', ffww: agente.nombre, contacto: agente.contacto || agente.nombre,
-            flete: l.flete, pol: r.pol, tt: num(r.tt), servicio: r.directo ? 'DIRECTO' : 'TRASBORDO', linea: r.naviera, pod: r.pod, transbordo: r.directo ? '' : r.transbordo, desde: desde, hasta: hasta,
+            flete: l.flete, pol: r.pol, tt: num(r.tt), servicio: r.directo ? 'DIRECTO' : 'TRASBORDO', linea: r.naviera, pod: r.pod, transbordo: r.directo ? '' : r.transbordo, desde: l.desde || desde, hasta: hasta,
             dias: l.dias, pagadero: r.pagadero, locales: num(r.localesArg), ctnr: l.ctnr, coment: r.comentarios || '', imo: num(r.imo) });
         });
       });
       pegarMaritimo(filas, cfg);
     } else {
       if (!cfg.airIni) return;
-      pegarEnBaseMadre(aPegar.map(function (l) {
+      var aire = [];
+      aPegar.forEach(function (l) {
         var r = l.r;
-        return { semana: semanaISO(desde), agente: agente.nombre, contacto: agente.contacto || agente.nombre, version: version, recibido: ahora, tipo: l.tipo, motivo: l.correccion ? MOTIVOS.correccion : l.motivo,
+        if (l.cortar) aire.push({ soloHasta: true, semana: semanaISO(aFecha(l.cortar.desde)), agente: agente.nombre, tipo: l.cortar.tipo, origen: r.origen, aerolinea: r.aerolinea, vigencia: aFecha(l.cortar.hasta) });
+        aire.push(aireDe(l, r));
+      });
+      pegarEnBaseMadre(aire, cfg.peso, { url: cfg.baseUrl, pestana: cfg.airIni, pestanaNeg: cfg.airNeg, imoTexto: cfg.imoTexto });
+    }
+    function aireDe(l, r) {
+      var desdeL = l.desde || desde;
+      {
+        return { nueva: !!l.cortar, semana: semanaISO(desdeL), agente: agente.nombre, contacto: agente.contacto || agente.nombre, version: version, recibido: ahora, tipo: l.tipo, motivo: l.correccion ? MOTIVOS.correccion : l.motivo,
           origen: r.origen, destino: r.destino, aerolinea: r.aerolinea, transito: num(r.transito), minimo: num(r.minimo), tarifas: r.tarifas, fuel: num(r.fuel),
-          imo: r.imoPedido ? '' : num(r.imo), imoPedido: !!r.imoPedido, destino_usd: num(r.destino_usd), vigencia: hasta, vigDesde: desde, obs: r.obs || '',
-          gastos: l.g.map(function (c) { return { importe: num(c.importe), unidad: c.unidad, minimo: num(c.minimo), pedido: !!c.pedido }; }) };
-      }), cfg.peso, { url: cfg.baseUrl, pestana: cfg.airIni, pestanaNeg: cfg.airNeg, imoTexto: cfg.imoTexto });
+          imo: r.imoPedido ? '' : num(r.imo), imoPedido: !!r.imoPedido, destino_usd: num(r.destino_usd), vigencia: hasta, vigDesde: desdeL, obs: r.obs || '',
+          gastos: (l.g || []).map(function (c) { return { importe: num(c.importe), unidad: c.unidad, minimo: num(c.minimo), pedido: !!c.pedido }; }) };
+      }
     }
   }
 
@@ -1726,6 +1777,11 @@ var Tarifador = (function () {
     var k = claveTexto(original), kl = claveTexto(deLista);
     if (!k || k === kl || claveTexto(ALIAS_LISTA[k] || '') === kl) return '';
     return String(original).trim();
+  }
+  // En el panel, una tarifa FAK/BASKET se muestra con la naviera cotizada (no con la de la lista)
+  function navieraPanel(linea, coment) {
+    var m = String(coment || '').match(/Naviera cotizada:\s*([^·]+)/);
+    return m ? m[1].trim() : String(linea || '').trim();
   }
   function varianteDeFila(coment) {
     var m = String(coment || '').match(/Naviera cotizada:\s*([^·]+)/);
@@ -1767,6 +1823,16 @@ var Tarifador = (function () {
         if (faltaClave.length) { saltadas.push((f.pol || '') + ' ' + (f.ctnr || '') + ': ' + faltaClave.join(', ')); return; }
         if (notas.length) f.coment = (f.coment ? f.coment + ' · ' : '') + 'Fuera de lista: ' + notas.join(', ');
         var fila = 0;
+        if (f.soloHasta) {                                              // aumento: la fila anterior queda vigente hasta el día previo
+          for (var j = datos.length - 1; j >= 0 && !fila; j--) {
+            var rr = datos[j] || [];
+            if (claves.every(function (c) { return clavePegado(rr[M[c] - 1]) === clavePegado(f['_lista_' + c] !== undefined ? f['_lista_' + c] : f[c]); }) &&
+                varianteDeFila(M.coment ? rr[M.coment - 1] : '') === claveTexto(f._variante || '')) fila = inicio + j;
+          }
+          if (fila && M.hasta) { hoja.getRange(fila, M.hasta).setValue(f.hasta); datos[fila - inicio][M.hasta - 1] = f.hasta; total.actualizadas++; }
+          else saltadas.push((f.pol || '') + ' ' + (f.linea || '') + ' ' + (f.ctnr || '') + ': no encontré la tarifa anterior para cortarle la vigencia');
+          return;
+        }
         if (f.reemplazar) {
           for (var i = datos.length - 1; i >= 0 && !fila; i--) {
             var r = datos[i] || [];
@@ -1888,8 +1954,18 @@ var Tarifador = (function () {
     var ultima = enc.fila; datos.forEach(function (r, i) { if (String(r[colClave - 1]).trim() !== '') ultima = inicio + i; });
     var mismaPestanaSinTipo = !separada && !M.tipo;
     filas.forEach(function (f) {
+      if (f.soloHasta) {                                                // aumento: la fila anterior queda vigente hasta el día previo
+        var fc = 0;
+        for (var j = datos.length - 1; j >= 0 && !fc; j--) {
+          var rr = datos[j] || [];
+          if (M.semana && claveTexto(rr[M.semana - 1]) === claveTexto(f.semana) && claveTexto(rr[M.agente - 1]) === claveTexto(f.agente) && claveTexto(rr[M.origen - 1]) === claveTexto(f.origen) &&
+              (!M.aerolinea || claveTexto(rr[M.aerolinea - 1]) === claveTexto(f.aerolinea)) && (!M.tipo || claveTexto(rr[M.tipo - 1] || TIPOS.INICIAL) === claveTexto(f.tipo || TIPOS.INICIAL))) fc = inicio + j;
+        }
+        if (fc && M.vigencia) { hoja.getRange(fc, M.vigencia).setValue(f.vigencia); actualizadas++; }
+        return;
+      }
       var calc = calcularAllIn(f, W), fila = 0;
-      if (M.semana && M.agente && M.origen) {
+      if (M.semana && M.agente && M.origen && !f.nueva) {
         var candidatas = [];
         for (var i = 0; i < datos.length; i++) {
           var r = datos[i] || [];

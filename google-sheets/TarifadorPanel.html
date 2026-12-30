@@ -83,7 +83,7 @@
 <main id="main"><div class="cargando">Leyendo la base madre…</div></main>
 
 <script>
-var D = null, S = { modo: 'mar', periodo: 'vig', ruta: '', ctnr: '', agente: '', peso: 500, ver: 'allin', imo: false }, ORD = {};
+var D = null, S = { modo: 'mar', periodo: 'vig', ruta: '', ctnr: '', agente: '', peso: 500, ver: 'allin', imo: false, qVal: 'med', qFoco: 'Delfin Group', qPct: 10 }, ORD = {};
 var PESOS = [45, 100, 300, 500, 1000];
 var DIA = 86400000;
 function $(s) { return document.querySelector(s); }
@@ -123,6 +123,7 @@ function registros(todos) {
   var out = (D[S.modo] || []).map(function (r) {
     var x = { tipo: r[0], agente: r[1], origen: r[2], destino: r[3], carrier: r[4], ctnr: r[5], desde: dia(r[6]), hasta: dia(r[7]), dDesde: r[6], dHasta: r[7], precio: r[8], extra: r[9], fila: r[10], comp: r[11] };
     if (S.modo === 'air' && x.comp) { x.det = costoKg(x.comp, S.peso); x.precio = x.det.kg; }
+    if (S.modo === 'mar') x.flete = x.comp && Number(x.comp[0]) > 0 ? Number(x.comp[0]) : x.precio;
     return x;
   });
   return todos ? out : out.filter(function (x) { return x.precio > 0; });
@@ -130,7 +131,10 @@ function registros(todos) {
 // Vigentes hoy: si un agente tiene más de una tarifa para la misma ruta y aerolínea/naviera, vale la última cargada
 function ultimaCarga(lista) {
   var m = {};
-  lista.forEach(function (r) { var k = [r.agente, grupoDe(r), r.carrier].join('|'), a = m[k]; if (!a || r.desde > a.desde || (r.desde === a.desde && r.fila > a.fila)) m[k] = r; });
+  // Misma fecha desde: la negociada le gana a la inicial (están en pestañas distintas, el número de fila no sirve para comparar)
+  var peso = function (r) { return r.tipo === 'Negociada' ? 1 : 0; };
+  lista.forEach(function (r) { var k = [r.agente, grupoDe(r), r.carrier].join('|'), a = m[k];
+    if (!a || r.desde > a.desde || (r.desde === a.desde && (peso(r) > peso(a) || (peso(r) === peso(a) && r.fila > a.fila)))) m[k] = r; });
   return Object.keys(m).map(function (k) { return m[k]; });
 }
 function rutaDe(r) { return r.origen + ' → ' + r.destino; }
@@ -213,6 +217,7 @@ function render() {
     kpi('Ahorro negociado', R.negs.length ? usd(ahorroProm) : '—', R.negs.length ? (S.modo === 'mar' ? 'por contenedor' : 'por kg') + ', ' + pct(ahorroPct, true) + ' en promedio · ' + R.negs.length + ' tarifa(s) mejorada(s)' : 'Sin negociaciones en el período') +
     kpi('Vencen en ' + (D.diasAviso || 5) + ' días', R.vencen.length, R.vencen.length ? Object.keys(R.vencen.reduce(function (m, r) { m[r.agente] = 1; return m; }, {})).length + ' agente(s)' : 'Ninguna', R.vencen.length > 0) +
     '</section>';
+  if (S.modo === 'mar') h += seccionQuincena(R);
   h += '<section class="panel"><h2>Cómo estamos con las cotizaciones ' + (S.modo === 'mar' ? 'marítimas' : 'aéreas') + '</h2><p class="sub">Cada agente activo: hasta cuándo tiene tarifa ' + (S.modo === 'mar' ? 'marítima' : 'aérea') + ' (base madre y Tarifador), ' + (S.modo === 'mar' ? 'cuántas rutas tiene vigentes hoy' : 'qué aeropuertos tiene vigentes hoy') + ' y si hay un pedido en curso.</p>' + tablaCobertura() + '</section>';
   if (S.modo === 'air') h += '<section class="panel"><h2>Mejor opción en cada tramo de peso</h2><p class="sub">Para cada aeropuerto y cada peso de embarque: quién sale más barato y cuánto pagaríamos por kg (' + queMide() + '), calculado por BIDCOM con lo que cargó cada agente.' + (S.imo && S.ver !== 'flete' ? ' "IMO s/c": el agente tiene el IMO a pedido, así que su precio no lo incluye.' : '') + ' Debajo, el segundo. "—": nadie cotizó ese tramo. Pasá el mouse para ver el detalle.</p>' + tablaTramos() + '</section>';
   h += '<section class="panel"><h2>Quién tiene la tarifa más baja ' + (S.modo === 'mar' ? 'por puerto' : 'por aeropuerto') + '</h2><p class="sub">' + unidad() + (S.modo === 'mar' ? ', contenedor ' + ctnrMatriz() + (S.ctnr ? '' : ' (elegí otro arriba, en Contenedor)') : '') + '. La mejor oferta de cada agente en el período. En verde, la más baja de cada columna; en el resto, cuánto está por encima.</p>' + tablaMatriz(R) + '</section>';
@@ -224,6 +229,11 @@ function render() {
   $('#main').innerHTML = h;
   armarEvolucion(R);
   document.querySelectorAll('[data-ir]').forEach(function (b) { b.onclick = function () { ir(b.getAttribute('data-hoja'), Number(b.getAttribute('data-ir'))); }; });
+  if ($('#qVal')) {
+    $('#qVal').onchange = function () { S.qVal = this.value; render(); };
+    $('#qFoco').onchange = function () { S.qFoco = this.value; render(); };
+    $('#qPct').onchange = function () { var v = Number(this.value); if (v >= 0 && v < 90) { S.qPct = v; render(); } };
+  }
   document.querySelectorAll('th[data-ord]').forEach(function (th) { th.onclick = function () { var t = th.getAttribute('data-tabla'), c = th.getAttribute('data-ord'); ORD[t] = ORD[t] && ORD[t].c === c ? { c: c, d: -ORD[t].d } : { c: c, d: 1 }; render(); }; });
 }
 function norm(t) { return String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/gi, '').toUpperCase(); }
@@ -299,6 +309,82 @@ function tablaTramos() {
           (l[1] ? '<br><span class="m">2.º ' + esc(l[1].r.agente) + ' ' + l[1].d.kg.toLocaleString('es-AR', { minimumFractionDigits: 2 }) + ' (' + pct(l[1].d.kg / l[0].d.kg - 1, true) + ')</span>' + sc(l[1]) : '<br><span class="m">Única oferta</span>') + '</td>';
       }).join('') + '</tr>';
     }).join('') + '</tbody></table></div>';
+}
+// ---------------- Quincena activa por agente (como el control de David) ----------------
+var CTNRS = ['20ST', '40ST/40HQ', '40NOR'];
+function seccionQuincena(R) {
+  var per = R.per;                                            // período + filtros de arriba (ruta, contenedor); vigentes hoy = la última carga de cada tarifa
+  var ag = {};
+  per.forEach(function (r) {
+    var a = ag[r.agente] = ag[r.agente] || { agente: r.agente, nav: {}, pol: {}, d0: Infinity, h0: -Infinity, neg: false, c: {} };
+    a.nav[r.carrier] = 1; a.pol[r.origen] = 1; a.d0 = Math.min(a.d0, r.desde); if (!isNaN(r.hasta)) a.h0 = Math.max(a.h0, r.hasta);
+    if (r.tipo === 'Negociada') a.neg = true;
+    (a.c[r.ctnr] = a.c[r.ctnr] || []).push(r);
+  });
+  var lista = Object.keys(ag).map(function (k) { return ag[k]; }).sort(function (a, b) { return a.agente.localeCompare(b.agente); });
+  if (!lista.length) return '<section class="panel"><h2>Quincena activa por agente</h2><div class="vacio">No hay tarifas marítimas en este período con estos filtros.</div></section>';
+  var cols = S.ctnr ? [S.ctnr] : CTNRS;
+  var val = function (a, c) { var xs = (a.c[c] || []).map(function (r) { return r.flete; }); return S.qVal === 'min' ? (xs.length ? Math.min.apply(null, xs) : NaN) : med(xs); };
+  var mercado = {};
+  cols.forEach(function (c) {
+    var vals = lista.map(function (a) { return { a: a.agente, v: val(a, c), m: med((a.c[c] || []).map(function (r) { return r.flete; })), mn: (a.c[c] || []).length ? Math.min.apply(null, a.c[c].map(function (r) { return r.flete; })) : NaN }; }).filter(function (x) { return x.v > 0; });
+    var porMin = vals.slice().sort(function (x, y) { return x.mn - y.mn; }), porMed = vals.slice().sort(function (x, y) { return x.m - y.m; });
+    var vs = vals.map(function (x) { return x.v; });
+    mercado[c] = { mediana: med(vs), min: vs.length ? Math.min.apply(null, vs) : NaN, max: vs.length ? Math.max.apply(null, vs) : NaN, vals: vals, porMin: porMin, porMed: porMed,
+      mejor: vals.slice().sort(function (x, y) { return x.v - y.v; })[0], peor: vals.slice().sort(function (x, y) { return y.v - x.v; })[0] };
+  });
+  var f = function (v) { return isNaN(v) ? '—' : 'USD ' + Math.round(v).toLocaleString('es-AR'); };
+  var fd = function (ms) { if (!isFinite(ms)) return '—'; var d = new Date(ms); return ('0' + d.getDate()).slice(-2) + '/' + ('0' + (d.getMonth() + 1)).slice(-2) + '/' + d.getFullYear(); };
+  var lst = function (o, n) { var k = Object.keys(o); return esc(k.slice(0, n).join(' / ') + (k.length > n ? ' +' + (k.length - n) : '')); };
+  var cual = S.qVal === 'min' ? 'su mejor tarifa' : 'la mediana de sus tarifas';
+  var agentes = lista.map(function (a) { return a.agente; });
+  if (agentes.indexOf(S.qFoco) < 0 && S.qFoco) agentes.unshift(S.qFoco);
+  var h = '<section class="panel"><h2>Quincena activa por agente</h2><p class="sub">Solo flete, USD por contenedor, de las tarifas ' + (S.periodo === 'vig' ? 'vigentes hoy' : 'del período') +
+    (S.ruta ? ' de ' + esc(S.ruta) : ' de todas las rutas') + '. Para cada agente, ' + cual + ' en cada contenedor (pasá el mouse para ver mínimo, máximo y cantidad). Si un agente mejoró una tarifa, vale la negociada.</p>' +
+    '<div class="filtros" style="position:static;padding:0 0 10px;border:0;background:none">' +
+    '<label class="f">Valor del agente <select id="qVal"><option value="med"' + (S.qVal === 'med' ? ' selected' : '') + '>Mediana de sus tarifas</option><option value="min"' + (S.qVal === 'min' ? ' selected' : '') + '>Su mejor tarifa</option></select></label>' +
+    '<label class="f">Agente a comparar <select id="qFoco"><option value="">Ninguno</option>' + agentes.map(function (a) { return '<option' + (a === S.qFoco ? ' selected' : '') + '>' + esc(a) + '</option>'; }).join('') + '</select></label>' +
+    '<label class="f">Target: <input id="qPct" type="number" min="0" max="80" step="1" value="' + S.qPct + '" style="width:54px;font:inherit;border:1px solid var(--line);border-radius:6px;padding:4px 6px">% bajo la mediana</label></div>';
+  // Tabla por agente
+  h += '<div class="tw"><table><thead><tr><th scope="col">Agente</th><th scope="col">Navieras</th><th scope="col">Puertos de origen</th><th scope="col">Vigencia</th>' +
+    cols.map(function (c) { return '<th class="n" scope="col">' + esc(c) + '</th>'; }).join('') + '<th scope="col">Estado</th></tr></thead><tbody>' +
+    lista.map(function (a) {
+      var foco = a.agente === S.qFoco;
+      return '<tr' + (foco ? ' style="background:#eef5fb"' : '') + '><td>' + (foco ? '<b>' + esc(a.agente) + '</b>' : esc(a.agente)) + '</td><td>' + lst(a.nav, 3) + '</td><td>' + lst(a.pol, 3) + '</td><td>' + fd(a.d0) + ' – ' + fd(a.h0) + '</td>' +
+        cols.map(function (c) {
+          var xs = (a.c[c] || []).map(function (r) { return r.flete; }), v = val(a, c), m = mercado[c];
+          if (!xs.length) return '<td class="n"><span class="m">—</span></td>';
+          var tip = xs.length + ' tarifa(s) · mín ' + f(Math.min.apply(null, xs)) + ' · máx ' + f(Math.max.apply(null, xs)) + ' · mediana ' + f(med(xs));
+          var best = m.mejor && m.mejor.a === a.agente;
+          return '<td class="n" title="' + esc(tip) + '"' + (best ? ' style="background:var(--ok-soft);color:var(--ok);font-weight:700"' : '') + '>' + f(v) + '</td>';
+        }).join('') + '<td>' + (a.neg ? '<span class="chip ok">Negociada</span>' : '<span class="chip neu">Inicial</span>') + '</td></tr>';
+    }).join('') +
+    [['Mediana del mercado', 'mediana'], ['Mínimo del mercado', 'min'], ['Máximo del mercado', 'max']].map(function (x, i) {
+      return '<tr style="' + (i === 0 ? 'border-top:2px solid var(--line);' : '') + 'background:var(--sunken)"><td colspan="4"><b>' + x[0] + '</b></td>' + cols.map(function (c) {
+        var m = mercado[c], who = x[1] === 'min' ? m.mejor : x[1] === 'max' ? m.peor : null;
+        return '<td class="n"><b>' + f(m[x[1]]) + '</b>' + (who ? '<br><span class="m">' + esc(who.a) + '</span>' : '') + '</td>';
+      }).join('') + '<td></td></tr>';
+    }).join('') + '</tbody></table></div>';
+  // Benchmark
+  var foco = S.qFoco && ag[S.qFoco] ? ag[S.qFoco] : null;
+  var filasB = [
+    ['Mejor tarifa del mercado', function (c) { var m = mercado[c]; return m.mejor ? f(m.mejor.v) + '<br><span class="m">' + esc(m.mejor.a) + '</span>' : '—'; }],
+    ['Mediana del mercado', function (c) { return f(mercado[c].mediana); }],
+    ['Target de negociación (−' + S.qPct + '% mediana)', function (c) { var m = mercado[c].mediana; return isNaN(m) ? '—' : '<b>' + f(m * (1 - S.qPct / 100)) + '</b>'; }],
+    ['Ahorro máximo por contenedor (mediana − mejor)', function (c) { var m = mercado[c]; return m.mejor && !isNaN(m.mediana) ? f(m.mediana - m.mejor.v) : '—'; }]
+  ];
+  if (foco) filasB.splice(2, 0,
+    ['Tarifa de ' + esc(foco.agente), function (c) { var v = val(foco, c); return isNaN(v) ? '<span class="m">No cotizó</span>' : f(v); }],
+    ['Brecha de ' + esc(foco.agente) + ' vs la mejor', function (c) { var v = val(foco, c), m = mercado[c]; if (isNaN(v) || !m.mejor) return '—'; var d = v - m.mejor.v; return d <= 0 ? '<span class="chip ok">Es la mejor</span>' : f(d) + ' <span class="m">' + pct(d / m.mejor.v, true) + '</span>'; }]);
+  h += '<div class="grid2" style="margin-top:12px"><div><h3 style="font-size:13px;margin:0 0 6px">Benchmark de mercado</h3><div class="tw"><table><thead><tr><th scope="col"></th>' + cols.map(function (c) { return '<th class="n" scope="col">' + esc(c) + '</th>'; }).join('') + '</tr></thead><tbody>' +
+    filasB.map(function (x) { return '<tr><td>' + x[0] + '</td>' + cols.map(function (c) { return '<td class="n">' + x[1](c) + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table></div></div>';
+  // Rankings
+  var rk = function (titulo, campo, lado) {
+    return '<h3 style="font-size:13px;margin:' + (lado ? '12px' : '0') + ' 0 6px">' + titulo + '</h3><div class="tw"><table><thead><tr><th scope="col"></th>' + cols.map(function (c) { return '<th scope="col">' + esc(c) + '</th>'; }).join('') + '</tr></thead><tbody>' +
+      [0, 1, 2].map(function (i) { return '<tr><td>' + (i + 1) + '.º</td>' + cols.map(function (c) { var x = mercado[c][campo][i]; return '<td>' + (x ? esc(x.a) + ' <span class="m">' + f(campo === 'porMin' ? x.mn : x.m) + '</span>' : '<span class="m">—</span>') + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table></div>';
+  };
+  h += '<div>' + rk('Más competitivos por su mejor tarifa', 'porMin', false) + rk('Más competitivos por la mediana de sus tarifas', 'porMed', true) + '</div></div></section>';
+  return h;
 }
 function kpi(l, v, s, alerta) { return '<div class="kpi' + (alerta ? ' alerta' : '') + '"><div class="l">' + esc(l) + '</div><div class="v">' + esc(v) + '</div><div class="s">' + esc(s) + '</div></div>'; }
 function ordenar(t, filas, porDefecto) {
