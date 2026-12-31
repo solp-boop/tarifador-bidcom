@@ -1363,9 +1363,9 @@ var Tarifador = (function () {
     String(r.getResponseText()).split(',').forEach(function (parte) {
       var m = parte.trim().match(/^(\d+)\s+(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?$/); if (!parte.trim()) return;
       if (!m || !ab[+m[1] - 1]) { errores.push(parte.trim()); return; }
-      var y = m[4] ? (+m[4] < 100 ? 2000 + +m[4] : +m[4]) : hoy.getFullYear(), f = new Date(y, +m[3] - 1, +m[2]);
-      if (!m[4] && f < hoy) f = new Date(y + 1, +m[3] - 1, +m[2]);
-      if (f < hoy) { errores.push(parte.trim() + ' (la fecha ya pasó)'); return; }
+      var y = m[4] ? (+m[4] < 100 ? 2000 + +m[4] : +m[4]) : new Date().getFullYear(), f = new Date(y, +m[3] - 1, +m[2]);
+      if (!m[4] && aDia(f) < hoy) f = new Date(y + 1, +m[3] - 1, +m[2]);
+      if (aDia(f) < hoy) { errores.push(parte.trim() + ' (la fecha ya pasó)'); return; }
       var p = lista[ab[+m[1] - 1]], antes = fechaCorta(new Date(p.limite));
       p.limite = f.getTime(); p.extendido = fechaHora(new Date());
       hechos.push(p.agente + ' · ' + p.modo + ': ' + antes + ' → ' + fechaCorta(f));
