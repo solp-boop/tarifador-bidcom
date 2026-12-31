@@ -133,6 +133,7 @@ var Tarifador = (function () {
       .addItem('Recalcular comparación', 'tarifador_recalcular')
       .addItem('Pedir tarifas a agentes activos', 'tarifador_pedirTarifas')
       .addItem('Revisar vencimientos y pedidos ahora', 'tarifador_avisarVencimientos')
+      .addItem('Extender el plazo de un pedido', 'tarifador_extenderPlazo')
       .addItem('Volver a pegar un envío en la base madre', 'tarifador_repegarEnvio')
       .addItem('Ir a TARIFADOR Cotizaciones', 'tarifador_irACotizaciones')
       .addToUi();
@@ -1349,6 +1350,29 @@ var Tarifador = (function () {
   function respondioPedido(datos, p) {
     return datos.some(function (x) { return x[K.ffww] === p.agente && x[K.modo] === p.modo && x[K.recibido] instanceof Date && x[K.recibido].getTime() >= p.creado; });
   }
+  // Cambia la fecha límite de un pedido abierto (el recordatorio y el cierre usan la fecha nueva). No manda mail al agente.
+  function extenderPlazoMenu() {
+    exigirEditor();
+    var ui = SpreadsheetApp.getUi(), lista = leerPedidos(), hoy = aDia(new Date()), ab = [];
+    lista.forEach(function (p, i) { if (!p.cerrado && !p.respondio) ab.push(i); });
+    if (!ab.length) { ui.alert('No hay pedidos abiertos sin respuesta.'); return; }
+    var txt = ab.map(function (i, n) { var p = lista[i]; return (n + 1) + '. ' + p.agente + ' · ' + p.modo + ' · límite ' + fechaCorta(new Date(p.limite)); }).join('\n');
+    var r = ui.prompt('Extender el plazo de un pedido', txt + '\n\nEscribí el número del pedido y la nueva fecha límite. Ejemplo: 3 05/01\nPara varios, separalos con coma: 3 05/01, 4 05/01', ui.ButtonSet.OK_CANCEL);
+    if (r.getSelectedButton() !== ui.Button.OK) return;
+    var hechos = [], errores = [];
+    String(r.getResponseText()).split(',').forEach(function (parte) {
+      var m = parte.trim().match(/^(\d+)\s+(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?$/); if (!parte.trim()) return;
+      if (!m || !ab[+m[1] - 1]) { errores.push(parte.trim()); return; }
+      var y = m[4] ? (+m[4] < 100 ? 2000 + +m[4] : +m[4]) : hoy.getFullYear(), f = new Date(y, +m[3] - 1, +m[2]);
+      if (!m[4] && f < hoy) f = new Date(y + 1, +m[3] - 1, +m[2]);
+      if (f < hoy) { errores.push(parte.trim() + ' (la fecha ya pasó)'); return; }
+      var p = lista[ab[+m[1] - 1]], antes = fechaCorta(new Date(p.limite));
+      p.limite = f.getTime(); p.extendido = fechaHora(new Date());
+      hechos.push(p.agente + ' · ' + p.modo + ': ' + antes + ' → ' + fechaCorta(f));
+    });
+    if (hechos.length) { guardarPedidos(lista); registrar(Session.getActiveUser().getEmail() || 'BIDCOM', 'Extendió plazo de pedido', hechos.join(' | ')); }
+    ui.alert((hechos.length ? 'Listo:\n' + hechos.join('\n') : 'No se cambió nada.') + (errores.length ? '\n\nNo entendí: ' + errores.join(', ') : '') + (hechos.length ? '\n\nNo se le mandó mail al agente.' : ''));
+  }
   function procesarPedidos(cfg) {
     var lista = leerPedidos(); if (!lista.length) return 0;
     var datos = valoresCotiz(hojaCotiz()), hoy = aDia(new Date()), ag = agentesPorNombre(), enviados = 0, cerrar = {};
@@ -2035,7 +2059,7 @@ var Tarifador = (function () {
     procesarCola: procesarCola,
     reprocesarEnvio: reprocesarEnvio,
     medirRecalculo: medirRecalculo,
-    abrirPanel: abrirPanel,
+    abrirPanel: abrirPanel, extenderPlazoMenu: extenderPlazoMenu,
     pegarGastosOrigen: pegarGastosOrigen,
     avisarVencimientoGastos: avisarVencimientoGastos,
     datosPanel: datosPanel,
@@ -2179,5 +2203,6 @@ function tarifadorSimularFaltantes() { return Tarifador.simularFaltantes(); }
 function tarifadorLimpiarAgentePrueba() { return Tarifador.limpiarAgente('Agente de prueba'); }
 function tarifador_repegarEnvio() { Tarifador.repegarEnvioMenu(); }
 function tarifador_panel() { Tarifador.abrirPanel(); }
+function tarifador_extenderPlazo() { Tarifador.extenderPlazoMenu(); }
 function tarifadorDatosPanel() { return Tarifador.datosPanel(); }
 function tarifadorIrAFila(nombre, fila) { return Tarifador.irAFila(nombre, fila); }
